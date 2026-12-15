@@ -5,9 +5,14 @@
    "b3": "559c0d023d731027879d72f6f5b1131c397d1e56b4b8558680c5e4be2a95a618",
    "sha512": "5d588e8a63f7c635bd9c1656b98453f2f90db22e31a320c8cc2f576ef179f843",
    "size": 66
+  },
+  "forum-icon.png": {
+   "b3": "7165223e88eefa5273790bf378e1b53764c0d2a70b9ed1cc04782662bcc49975",
+   "sha512": "9376d3c53c1d313f77efacc08f36639b813c8637614ee101dbebed6ae0a371fa",
+   "size": 2013
   }
  },
  "inner_path": "data/admin/content.json",
- "modified": 1786156532,
- "signs": {"epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu": "HIb3/SlMe2KLsx3NsYjXZ9r1n9HJowCEWCPxqhVP9rUyatqLw/HpjYRKF9cZd6f5oniPdI++x0JFynxSFatQxRU="}
+ "modified": 1797299857,
+ "signs": {"epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu": "HFDSJXqPJaTKxYdrCFw8OKfyikFRVIR/K5Z323ZnQ7nEGpHCXtb0yXmOjEEfb44LmmaL9A2hZWQ8P/2/TdpJABc="}
 }
