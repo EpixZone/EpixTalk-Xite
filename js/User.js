@@ -1,6 +1,7 @@
 (function() {
 class User {
   constructor() {
+    this.vote_account = null;
     this.my_topic_votes = {};
     this.my_comment_votes = {};
     this.rules = {};  // Last result for fileRules command
@@ -18,48 +19,87 @@ class User {
     this.initXidButtons();
   }
 
-  updateMyInfo(cb) {
-    this.log("Updating user info...", this.my_address);
-    this.updateRole();
-    this.updateMyVotes(cb);
-  }
-
   updateRole() {
     this.role = Moderation.getRole();
     this.log("User role:", this.role);
   }
 
-  // Load my votes
-  updateMyVotes(cb, attempt) {
-    var user_dir = Page.site_info.xid_directory || Page.site_info.auth_address;
+  // An anonymous site still has an auth_address. Only a selected identity
+  // has personal votes. Discard callbacks and pending clicks on account changes.
+  updateMyVotes(changedPath) {
+    var {auth_address, cert_user_id} = Page.site_info;
+    var directory = auth_address && cert_user_id ? this.userDir() : null;
+    var account = this.vote_account;
+    if (account && account.directory === directory &&
+        account.auth_address === auth_address && account.cert_user_id === cert_user_id) {
+      // On a fresh clone our own files may arrive after the first read.
+      if (!changedPath || !["topic_votes", "comment_votes", "data"].some(name =>
+          changedPath === "data/users/" + directory + "/" + name + ".json")) return;
+    } else {
+      if (account) {
+        clearTimeout(account.timer);
+        this.my_topic_votes = {};
+        this.my_comment_votes = {};
+        Page.refreshScores();
+      }
+      this.vote_account = null;
+      if (!directory) return;
+      account = this.vote_account = {directory, auth_address, cert_user_id, clicks: new Map()};
+    }
+    this.loadVotes(account);
+  }
+
+  loadVotes(account, attempt = 0) {
     var query = `
-      SELECT 'topic_vote' AS type, topic_uri AS uri FROM json LEFT JOIN topic_vote USING (json_id) WHERE directory = "${user_dir}" AND file_name = 'data.json'
-      UNION
-      SELECT 'comment_vote' AS type, comment_uri AS uri FROM json LEFT JOIN comment_vote USING (json_id) WHERE directory = "${user_dir}" AND file_name = 'data.json'
+      SELECT 'topic_vote' AS type, topic_uri AS uri FROM topic_vote JOIN json USING (json_id) WHERE directory = ? AND file_name = 'data.json'
+      UNION ALL
+      SELECT 'comment_vote' AS type, comment_uri AS uri FROM comment_vote JOIN json USING (json_id) WHERE directory = ? AND file_name = 'data.json'
     `;
-    Page.cmd("dbQuery", [query], (votes) => {
+    // An arriving vote file can supersede an earlier read for the same user.
+    clearTimeout(account.timer);
+    var request = account.request = {};
+    var finish = (votes) => {
+      if (this.vote_account !== account || account.request !== request) return;
+      clearTimeout(account.timer);
       if (!Array.isArray(votes)) {
-        // Right after a clone the site db can still be rebuilding, and
-        // dbQuery answers with an error object. Iterating it threw, which
-        // killed the whole boot chain and froze the loading overlay forever.
-        // Retry until the db is queryable, then give up gracefully: the page
-        // must load even if votes could not.
-        if ((attempt || 0) < 20) {
-          this.log("Votes query not ready, retrying:", votes && votes.error);
-          setTimeout(() => this.updateMyVotes(cb, (attempt || 0) + 1), 1500);
+        if (votes !== undefined && attempt < 2) {
+          account.timer = setTimeout(() => this.loadVotes(account, attempt + 1), 1500);
           return;
         }
-        votes = [];
+        account.request = null;
+        account.failed = true;
+        if (account.clicks.size) Page.cmd("wrapperNotification", ["info", "Could not load your votes. Please try again."]);
+        account.clicks.clear();
+        return;
       }
+      account.request = null;
+      account.failed = false;
+      this.my_topic_votes = {};
+      this.my_comment_votes = {};
       for (let vote of votes) {
-        if (vote.type === "topic_vote") {
-          this.my_topic_votes[vote.uri] = true;
-        } else {
-          this.my_comment_votes[vote.uri] = true;
-        }
+        if (vote.type === "topic_vote") this.my_topic_votes[vote.uri] = true;
+        if (vote.type === "comment_vote") this.my_comment_votes[vote.uri] = true;
       }
-      if (cb) cb();
-    });
+      Page.refreshScores();
+      for (let [element, callback] of account.clicks) {
+        if (element.isConnected !== false) callback();
+      }
+      account.clicks.clear();
+    };
+    account.timer = setTimeout(() => finish(), 30000);
+    Page.cmd("dbQuery", [query, [account.directory, account.directory]], finish);
+  }
+
+  // A click can complete sign-in before its vote history arrives. Wait only
+  // for that action so an existing vote is toggled in the right direction.
+  requireVote(element, cb) {
+    if (!this.requireXid(cb)) return false;
+    var account = this.vote_account;
+    if (!account) return false;
+    if (!account.request && !account.failed) return true;
+    account.clicks.set(element, cb);
+    if (!account.request) this.loadVotes(account);
+    return false;
   }
 
   initXidButtons() {

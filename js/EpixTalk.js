@@ -130,22 +130,21 @@ class EpixTalk extends EpixFrame {
           this.site_address = site.address;
           this.setSiteinfo(site);
           Tipping.init();
-          this.setLoadingProgress(55, "Resolving xID identity...");
-          User.updateMyInfo(() => {
-            this.setLoadingProgress(70, "Loading admin settings...");
-            // Load admin settings then moderation data then route
-            Moderation.loadAdminSettings(() => {
-              this.setLoadingProgress(85, "Loading moderation data...");
-              Moderation.loadReports(() => {
-                this.setLoadingProgress(100, "Ready!");
-                this.updateAdminLink();
-                UserPrefs.load(() => {
-                  this.routeUrl(window.location.search.substring(1));
-                  this.hideLoading();
-                });
-              });
-            });
-          });
+          // Load the three independent inputs together. Personal votes can
+          // arrive after the first render, moderation must be ready first.
+          this.setLoadingProgress(65, "Loading forum settings and moderation...");
+          var remaining = 3;
+          var ready = () => {
+            if (--remaining !== 0) return;
+            User.updateRole();
+            this.updateAdminLink();
+            this.setLoadingProgress(100, "Ready!");
+            this.routeUrl(window.location.search.substring(1));
+            this.hideLoading();
+          };
+          Moderation.loadAdminSettings(ready);
+          this.loadInitialReports(ready);
+          UserPrefs.load(ready);
         });
       };
       if (ret.language) {
@@ -153,6 +152,22 @@ class EpixTalk extends EpixFrame {
       } else {
         afterLang();
       }
+    });
+  }
+
+  loadInitialReports(ready, attempt = 0) {
+    Moderation.loadReports((ok, timedOut) => {
+      if (ok) return ready();
+      if (!timedOut && attempt < 2) {
+        this.setLoadingProgress(65, "Waiting for moderation data...");
+        setTimeout(() => this.loadInitialReports(ready, attempt + 1), 1500);
+        return;
+      }
+      this.setLoadingProgress(65, "Could not load moderation data. ");
+      $('<button type="button">Retry</button>').appendTo("#loading-step").one("click", () => {
+        this.setLoadingProgress(65, "Loading moderation data...");
+        this.loadInitialReports(ready);
+      });
     });
   }
 
@@ -353,7 +368,7 @@ class EpixTalk extends EpixFrame {
           }
         });
       }
-      if (changed_file.match(/.*users.*data.json$/)) { // User data changed
+      if (/^data\/users\/[^/]+\/(data|reports)\.json$/.test(changed_file)) {
         // Reload moderation reports when user data changes
         Moderation.loadReports(() => {
           this.updateAdminLink();
@@ -404,6 +419,7 @@ class EpixTalk extends EpixFrame {
   }
 
   setSiteinfo(site_info) {
+    var changedPath = site_info?.event?.[0] === "file_done" ? site_info.event[1] : null;
     // Progress events (a clone or the user-content sync) arrive as
     // setSiteInfo too, and older nodes send them without the identity fields
     // and with a bare `content`. Replacing the stored info with one of those
@@ -411,13 +427,37 @@ class EpixTalk extends EpixFrame {
     // over what we already know; a full site info overrides everything.
     if (this.site_info && site_info) {
       var merged = Object.assign({}, this.site_info, site_info);
+      // A new certificate without a directory falls back to its own address.
+      if (merged.cert_user_id !== this.site_info.cert_user_id || merged.auth_address !== this.site_info.auth_address) {
+        merged.xid_directory = site_info.xid_directory;
+      }
       if (site_info.content && !site_info.content.settings && this.site_info.content?.settings) {
         merged.content = this.site_info.content;
       }
       site_info = merged;
     }
     this.site_info = site_info;
+    // Ignore progress events before the first siteInfo response.
+    if (this.site_address) User.updateMyVotes(changedPath);
     User.checkCert();
+  }
+
+  // Keep the public total on the score so a late vote response or account
+  // change can update existing rows without another topic or comment query.
+  renderScore(score, type, uri, total) {
+    var mine = type === "topic" ? User.my_topic_votes : User.my_comment_votes;
+    var active = !!mine[uri];
+    score.data("vote", {type, uri, total}).toggleClass("active", active);
+    $(".score-inactive .score-num", score).text(active ? total - 1 : total);
+    $(".score-active .score-num", score).text(active ? total : total + 1);
+  }
+
+  refreshScores() {
+    $(".score").each((_, element) => {
+      var score = $(element);
+      var vote = score.data("vote");
+      if (vote) this.renderScore(score, vote.type, vote.uri, vote.total);
+    });
   }
 
   checkVersion(version) {

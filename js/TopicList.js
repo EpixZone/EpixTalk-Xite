@@ -729,14 +729,7 @@ class TopicList {
     }
 
     // Apply topic score
-    if (User.my_topic_votes[topic_uri]) { // Voted on topic
-      $(".score-inactive .score-num", elem).text(topic.votes - 1);
-      $(".score-active .score-num", elem).text(topic.votes);
-      $(".score", elem).addClass("active");
-    } else { // Not voted on it
-      $(".score-inactive .score-num", elem).text(topic.votes);
-      $(".score-active .score-num", elem).text(topic.votes + 1);
-    }
+    Page.renderScore($(".score", elem), "topic", topic_uri, topic.votes);
     $(".score", elem).off("click").on("click", (e) => this.submitTopicVote(e));
 
     // Visited
@@ -860,11 +853,13 @@ class TopicList {
   }
 
   submitTopicVote(e) {
-    if (!User.requireXid(() => this.submitTopicVote(e))) {
+    if (!User.requireVote(e.currentTarget, () => this.submitTopicVote(e))) {
       return false;
     }
 
+    var account = User.vote_account;
     var elem = $(e.currentTarget);
+    var score = elem.data("vote");
     elem.toggleClass("active").addClass("loading");
     var topic_uri = elem.parents(".topic").data("topic_uri");
     // A vote is a keyed record in topic_votes.json (key = topic_uri): voting is
@@ -872,7 +867,9 @@ class TopicList {
     var voting = elem.hasClass("active");
     User.editRecord("topic_votes", topic_uri, {"topic_uri": topic_uri, "added": Math.floor(Date.now() / 1000)}, !voting, function(res) {
       elem.removeClass("loading");
+      if (account !== User.vote_account) return;
       if (res) {
+        score.total += voting ? 1 : -1;
         if (voting) User.my_topic_votes[topic_uri] = true;
         else delete User.my_topic_votes[topic_uri];
       } else {
