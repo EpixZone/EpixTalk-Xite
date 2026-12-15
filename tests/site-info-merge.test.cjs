@@ -5,8 +5,8 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 // Load EpixTalk.js with just enough of the page around it to construct the
-// class. Only setSiteinfo is exercised here.
-function page() {
+// class and exercise site updates.
+function page(globals = {}) {
   const checks = [];
   const context = vm.createContext({
     window: {
@@ -15,6 +15,7 @@ function page() {
         cmd() {}
       },
     },
+    ...globals,
     User: { checkCert() { checks.push(true); } },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../js/EpixTalk.js"), "utf8"), context);
@@ -79,4 +80,31 @@ test("the first site info is stored as is", () => {
   Page.setSiteinfo(progress());
   assert.equal(Page.site_info.auth_address, undefined);
   assert.equal(Page.site_info.bad_files, 7);
+});
+
+test("post downloads update the empty state without a fixed file counter", () => {
+  const timers = new Map(), refreshes = [];
+  let seq = 0;
+  const { Page } = page({
+    setTimeout(cb, delay) { timers.set(++seq, { cb, delay }); return seq; },
+    clearTimeout(id) { timers.delete(id); },
+    $(selector) {
+      assert.equal(selector, "body");
+      return { hasClass: name => name === "page-main" };
+    },
+    TopicList: { loadTopics: mode => refreshes.push(mode) },
+  });
+  Page.sync_timer = null;
+  Page.noteSync({ event: ["file_done", "index.html"] });
+  assert.equal(Page.syncedRecently(), false);
+  Page.noteSync({ event: ["file_added", "data/users/content.json"] });
+  assert.equal(timers.get(seq).delay, 120000);
+  for (let i = 0; i < 61; i++) Page.noteSync(progress());
+  assert.equal(Page.syncedRecently(), true);
+  assert.equal(timers.size, 1);
+  assert.equal(timers.get(seq).delay, 60000);
+  timers.get(seq).cb();
+  assert.equal(Page.syncedRecently(), false);
+  assert.deepEqual(refreshes, ["noanim"]);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../index.html"), "utf8"), /sync-banner/);
 });

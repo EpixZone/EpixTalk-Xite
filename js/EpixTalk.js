@@ -16,36 +16,10 @@ class EpixTalk extends EpixFrame {
     this.site_info = null;  // Last site info response
     this.server_info = null;  // Last server info response
     this.site_address = null;  // Site address
-    // Initial sync of the forum's user content: see noteSync. There is no
-    // "sync finished" event, so going quiet for this long is the signal.
-    this.SYNC_IDLE = 15000;
-    // The longer window used while a fetch pass has been announced
-    // (file_added) but its files have not started landing: the node dials
-    // the peers first, which over Tor is routinely 30-60s of dead air. With
-    // only the short idle the banner sat down through exactly the stretch
-    // that looked broken.
-    this.SYNC_WAIT = 120000;
-    // An initial sync arrives as dozens of files; a single new post from
-    // someone else is one or two. Below this the banner stays down, so normal
-    // browsing does not flash a "downloading" card every time a post lands.
-    this.SYNC_MIN_FILES = 3;
-    // How long after the last file the empty-forum message keeps saying
-    // "syncing" - longer than the banner, to ride out the gaps between passes.
-    this.SYNC_MESSAGE_GRACE = 60000;
-    // The page opens the moment the site's own files are down, before any
-    // user content has arrived, so an empty list is assumed to be mid-sync
-    // until proven otherwise: either a sync runs and goes quiet, or nothing
-    // shows up within this window and the forum really is empty.
-    this.SYNC_INITIAL_GRACE = 90000;
-    this.sync_settled = false;
-    this.sync = null;
+    // Keep the empty list informative until topics arrive. The node has
+    // no final user-content event, so settle after a quiet interval.
     this.sync_timer = null;
-    setTimeout(() => {
-      this.sync_settled = true;
-      if ($("body").hasClass("page-main") || $("body").hasClass("page-topics")) {
-        TopicList.loadTopics("noanim");
-      }
-    }, this.SYNC_INITIAL_GRACE);
+    this.waitForTopics(90000);
 
     // Autoexpand
     var textareas = $("textarea");
@@ -405,92 +379,28 @@ class EpixTalk extends EpixFrame {
     }
   }
 
-  // The forum's user content still coming down. The wrapper's loading screen
-  // only covers the site's own files; the topics live in per-user dirs that
-  // arrive afterwards, so without this the page opens on an empty list with
-  // nothing to say it is still filling.
-  //
-  // `bad_files` is not the signal: it is already 0 by the time the user
-  // content starts, which is exactly the window that looked broken.
+  // A new pass can spend a while finding peers. Once files arrive,
+  // allow for gaps between batches. The list refreshes as usual.
   noteSync(site_info) {
     if (!site_info || !site_info.event) return;
-    var kind = site_info.event[0];
+    var [kind, path] = site_info.event;
     if (kind !== "file_done" && kind !== "file_added") return;
-    var path = site_info.event[1];
     if (typeof path !== "string" || !/^data\/(users|admin)\//.test(path)) return;
-    if (!this.sync) this.sync = { files: 0 };
-    if (kind === "file_done") {
-      this.sync.files += 1;
-      this.sync.last = path;
-      this.sync.waiting = false;
-    } else {
-      // A fetch pass just started (the node announces it before dialing the
-      // peers): more files are coming, hold the banner through the dial.
-      this.sync.waiting = true;
-    }
-    this.sync.peers = site_info.peers_serving || site_info.peers || 0;
-    this.sync.at = Date.now();
-    this.renderSync();
-    // One pending timer, re-armed on every file: when they stop arriving the
-    // banner has to take itself down.
-    if (this.sync_timer) clearTimeout(this.sync_timer);
+    this.waitForTopics(kind === "file_added" ? 120000 : 60000);
+  }
+
+  waitForTopics(delay) {
+    if (this.sync_timer !== null) clearTimeout(this.sync_timer);
     this.sync_timer = setTimeout(() => {
       this.sync_timer = null;
-      this.sync_settled = true;
-      this.renderSync();
-      // The empty-forum message was chosen while the sync was still running;
-      // re-run the list so it settles on the right one.
       if ($("body").hasClass("page-main") || $("body").hasClass("page-topics")) {
         TopicList.loadTopics("noanim");
       }
-    }, this.syncWindow());
+    }, delay);
   }
 
-  // How long after the last event the sync still counts as live: the short
-  // idle normally, the long wait while a just-announced pass is dialing.
-  syncWindow() {
-    return this.sync && this.sync.waiting ? this.SYNC_WAIT : this.SYNC_IDLE;
-  }
-
-  // Whether user content is arriving right now - drives the banner, so it
-  // comes down promptly when the transfer ends.
-  isSyncing() {
-    return !!(this.sync && Date.now() - this.sync.at < this.syncWindow());
-  }
-
-  // Whether a sync is still plausibly running - drives the empty-forum
-  // message, which needs a longer grace than the banner: the pull comes in
-  // passes with quiet gaps between them, and flipping the message to "no
-  // topics" in each gap reads as the forum being empty when it is not.
   syncedRecently() {
-    if (!this.sync_settled) return true;
-    return !!(this.sync && Date.now() - this.sync.at < this.SYNC_MESSAGE_GRACE);
-  }
-
-  renderSync() {
-    var banner = $(".sync-banner");
-    // During the initial sync (not yet settled) any activity shows the
-    // banner, including the dialing stretch before the first file. Once
-    // settled, the small-pass threshold keeps a routine one-file update
-    // from flashing a "downloading" card.
-    var enough = !this.sync_settled || (this.sync && this.sync.files >= this.SYNC_MIN_FILES);
-    if (!this.isSyncing() || !enough) {
-      banner.css("display", "none");
-      return;
-    }
-    var count = "";
-    var file = this.sync.last || "";
-    if (this.sync.files > 0) {
-      count = this.sync.files + " " + (this.sync.files === 1 ? "file" : "files");
-      if (this.sync.peers) {
-        count += " · " + this.sync.peers + " " + (this.sync.peers === 1 ? "peer" : "peers");
-      }
-    } else {
-      file = "Connecting to peers...";
-    }
-    $(".sync-banner-count", banner).text(count);
-    $(".sync-banner-file", banner).text(file);
-    banner.css("display", "block");
+    return this.sync_timer != null;
   }
 
   setSiteinfo(site_info) {
