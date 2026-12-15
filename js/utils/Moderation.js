@@ -6,6 +6,8 @@ class Moderation {
     this.admin_settings = {};    // Cached data/admin/admin-settings.json
     this.admin_settings_load_version = 0;
     this.admin_settings_callbacks = [];
+    this.report_request = null;
+    this.report_callbacks = [];
     this.loaded = false;
   }
 
@@ -53,7 +55,13 @@ class Moderation {
   isMod() { var role = this.getRole(); return role === "owner" || role === "admin" || role === "mod"; }
 
   // Load all reports from the database
-  loadReports(cb) {
+  loadReports(cb, followup = false) {
+    if (cb) this.report_callbacks.push(cb);
+    if (this.report_request) {
+      this.report_request.dirty = true;
+      return;
+    }
+    var request = this.report_request = {dirty: false};
     var query = `
       SELECT
        report.*,
@@ -62,13 +70,23 @@ class Moderation {
        LEFT JOIN json AS reporter_json ON (reporter_json.json_id = report.json_id)
       ORDER BY report.added DESC
     `;
-    Page.cmd("dbQuery", [query], (reports) => {
-      this.reported_topics = {};
-      this.reported_comments = {};
+    var finish = (reports, timedOut = false) => {
+      if (this.report_request !== request) return;
+      clearTimeout(timer);
+      this.report_request = null;
+      // Coalesce overlapping file events into one fresh snapshot. Under
+      // continuous sync, release readers after at most one extra read.
+      if (request.dirty && !followup && !timedOut) return this.loadReports(null, true);
+      var callbacks = this.report_callbacks;
+      this.report_callbacks = [];
       if (!Array.isArray(reports)) {
         this.log("Report query error:", reports?.error || reports);
-        reports = [];
+        // Keep the last good reports. A failed read is not an empty list.
+        for (let callback of callbacks) callback(false, timedOut);
+        return;
       }
+      this.reported_topics = {};
+      this.reported_comments = {};
       for (let report of reports) {
         var entry = {
           report_id: report.report_id,
@@ -85,8 +103,11 @@ class Moderation {
         }
       }
       this.loaded = true;
-      if (cb) cb();
-    });
+      for (let callback of callbacks) callback(true);
+      if (request.dirty) this.loadReports();
+    };
+    var timer = setTimeout(() => finish({error: "Report query timed out"}, true), 30000);
+    Page.cmd("dbQuery", [query], finish);
   }
 
   // Check if a topic or comment has been reported

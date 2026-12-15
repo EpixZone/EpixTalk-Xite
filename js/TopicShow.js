@@ -440,14 +440,7 @@ class TopicShow {
     }
 
     var comment_uri = elem.attr("id").replace("comment_", "");
-    if (User.my_comment_votes[comment_uri]) { // Voted on it
-      $(".score-inactive .score-num", elem).text(comment.votes - 1);
-      $(".score-active .score-num", elem).text(comment.votes);
-      $(".score", elem).addClass("active");
-    } else { // Not voted on it
-      $(".score-inactive .score-num", elem).text(comment.votes);
-      $(".score-active .score-num", elem).text(comment.votes + 1);
-    }
+    Page.renderScore($(".score", elem), "comment", comment_uri, comment.votes);
 
     // Reported comment indicator
     var comment_uri_full = comment.comment_id + "_" + comment.user_address;
@@ -522,11 +515,13 @@ class TopicShow {
   }
 
   submitCommentVote(e) {
-    if (!User.requireXid(() => this.submitCommentVote(e))) {
+    if (!User.requireVote(e.currentTarget, () => this.submitCommentVote(e))) {
       return false;
     }
 
+    var account = User.vote_account;
     var elem = $(e.currentTarget);
+    var score = elem.data("vote");
     elem.toggleClass("active").addClass("loading");
     var comment_uri = elem.attr("id").match("_([0-9]+_[A-Za-z0-9.]+)$")[1];
     // A vote is a keyed record in comment_votes.json (key = comment_uri): voting
@@ -534,7 +529,9 @@ class TopicShow {
     var voting = elem.hasClass("active");
     User.editRecord("comment_votes", comment_uri, {"comment_uri": comment_uri, "added": Math.floor(Date.now() / 1000)}, !voting, function(res) {
       elem.removeClass("loading");
+      if (account !== User.vote_account) return;
       if (res) {
+        score.total += voting ? 1 : -1;
         if (voting) User.my_comment_votes[comment_uri] = true;
         else delete User.my_comment_votes[comment_uri];
       } else {
