@@ -1104,6 +1104,7 @@ a.topic-search-button.nolink:active, a.topic-new-link.nolink:active {
 	.head { margin-bottom: 10px }
 	.head .logo { font-size: 16px }
 	.head .logo img { width: 30px; height: 30px }
+	.xid-tag { margin-left: 0 }
 	.xid-tag span { max-width: 110px }
 
 	.topics-title, .topic-title { font-size: 20px; min-height: auto; padding-top: 0 }
