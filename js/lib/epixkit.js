@@ -19,6 +19,7 @@
  var styleInjected = false
  var modalInjected = false
  var modalResolve = null
+ var modalPreviousFocus = null
  var activeConnection = null
  var REQUEST_TIMEOUT_MS = 60000
  var STORAGE_KEY = "epixkit_wallet"
@@ -184,10 +185,10 @@
   modal.style.display = "none"
   modal.innerHTML = [
    '<div class="epixkit-overlay">',
-   ' <div class="epixkit-box">',
-   '  <button class="epixkit-close">&times;</button>',
-   '  <h3>Connect Wallet</h3>',
-   '  <div id="epixkit-list"></div>',
+   ' <div class="epixkit-box" role="dialog" aria-modal="true" aria-labelledby="epixkit-title">',
+   '  <button type="button" class="epixkit-close" aria-label="Close wallet picker">&times;</button>',
+   '  <h3 id="epixkit-title">Connect Wallet</h3>',
+   '  <div id="epixkit-list" aria-live="polite"></div>',
    '  <div id="epixkit-empty" class="epixkit-empty" style="display:none;color:#8b949e;font-size:0.85em;text-align:center;padding:20px 0;"></div>',
    ' </div>',
    '</div>'
@@ -202,6 +203,15 @@
   // Stop propagation on box
   modal.querySelector(".epixkit-box").addEventListener("click", function(e) {
    e.stopPropagation()
+  })
+  // Escape closes; Tab and Shift+Tab stay inside the dialog
+  modal.addEventListener("keydown", function(e) {
+   if (e.key === "Escape") { e.preventDefault(); closeModal(); return }
+   if (e.key !== "Tab") return
+   var controls = Array.from(modal.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]')).filter(function(el) { return el.getClientRects().length })
+   var first = controls[0], last = controls[controls.length - 1]
+   if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
   })
 
   document.body.appendChild(modal)
@@ -218,7 +228,7 @@
   if (wallets.length === 0) {
    empty.innerHTML = emptyStateHtml()
    empty.style.display = "block"
-   document.getElementById("epixkit-modal").style.display = "block"
+   openModal()
    return new Promise(function(resolve) { modalResolve = resolve })
   }
 
@@ -248,7 +258,7 @@
    list.appendChild(btn)
   })
 
-  document.getElementById("epixkit-modal").style.display = "block"
+  openModal()
   return new Promise(function(resolve) { modalResolve = resolve })
  }
 
@@ -276,7 +286,7 @@
   var empty = document.getElementById("epixkit-empty")
   empty.style.display = "none"
   list.innerHTML = '<div class="epixkit-connecting" role="status"><div class="epixkit-spinner"></div>Connecting to ' + escHtml(name) + '...</div><p style="color:#8b949e;font-size:0.85em;text-align:center;">Check your wallet for a connection or network prompt. Close this dialog to cancel.</p>'
-  document.getElementById("epixkit-modal").style.display = "block"
+  openModal()
  }
 
  function showError(msg) {
@@ -284,9 +294,28 @@
   list.innerHTML = '<div style="color:#f85149;font-size:0.85em;text-align:center;padding:12px 0;">' + escHtml(msg) + '</div>'
  }
 
- function closeModal() {
+ // Show the dialog and move focus into it, remembering what had focus before.
+ // Focus is also moved back in when the content it was on was replaced (the
+ // picker turning into the connecting view).
+ function openModal() {
+  var modal = document.getElementById("epixkit-modal")
+  if (modal.style.display === "none") {
+   modalPreviousFocus = document.activeElement
+   modal.style.display = "block"
+  }
+  if (!modal.contains(document.activeElement)) modal.querySelector(".epixkit-close").focus()
+ }
+
+ // Hide the dialog and return focus to where it was before it opened.
+ function hideModal() {
   var modal = document.getElementById("epixkit-modal")
   if (modal) modal.style.display = "none"
+  if (modalPreviousFocus && modalPreviousFocus.isConnected) modalPreviousFocus.focus()
+  modalPreviousFocus = null
+ }
+
+ function closeModal() {
+  hideModal()
   if (modalResolve) { modalResolve(null); modalResolve = null }
   if (activeConnection) {
    activeConnection.cancelled = true
@@ -397,6 +426,12 @@
    try {
     var raw = selected.provider
 
+    // The Epix Wallet opens its connection prompt on the chain named by the
+    // first request. Switching first makes that prompt show this page's chain
+    // instead of the wallet's Ethereum default. Other wallets keep the usual
+    // order, since some reject a chain switch from a page not yet connected.
+    if (selected.info.rdns === EPIX_WALLET_RDNS) await switchChain(raw, attempt)
+
     // Request accounts
     await request(raw, { method: "eth_requestAccounts" }, attempt)
 
@@ -417,8 +452,7 @@
     saveWalletPref(selected.info)
 
     // Close modal
-    var modal = document.getElementById("epixkit-modal")
-    if (modal) modal.style.display = "none"
+    hideModal()
 
     return {
      provider: raw,
