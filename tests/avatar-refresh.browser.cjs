@@ -115,3 +115,24 @@ test("avatar changes, removal, identity changes, and reconnect still update the 
   assert.equal(await frame.locator('.xid-tag').count(), 1);
   assert.equal(await frame.locator('.xid-fab').count(), 0);
 });
+
+test("the wrapped xID badge starts at the logo's left edge on mobile", async t => {
+  const {page, frame} = await fixture(t);
+  await frame.addStyleTag({path: path.join(root, "css/all.css")});
+  await frame.evaluate(() => {
+    $(".head").prepend('<a class="logo"><img alt=""><span class="logo-title">Botanical Maniacal</span></a>');
+    User.showXidTag("styromaniac.epix");
+  });
+  for (const width of [320, 375, 430, 1280]) {
+    await page.locator("iframe").evaluate((element, width) => { element.style.width = width + "px"; }, width);
+    const logo = await frame.locator(".logo").boundingBox();
+    const badge = await frame.locator(".xid-tag").boundingBox();
+    if (width <= 430) {
+      assert.ok(badge.y >= logo.y + logo.height, "the badge wraps below the long title");
+      assert.equal(badge.x, logo.x, "the badge lines up with the logo at " + width + "px");
+    } else {
+      const header = await frame.locator(".head").boundingBox();
+      assert.equal(badge.x + badge.width, header.x + header.width, "desktop keeps its right alignment");
+    }
+  }
+});
