@@ -466,8 +466,8 @@ class User {
   //   topic_votes.json    - topic vote toggles -> topic_vote table
   //   comment_votes.json  - comment vote toggles-> comment_vote table
   //   reports.json        - reports            -> report table
-  // A record is signed by the node (recordSign fills author + post_id + sign)
-  // and UNION-merged into the on-disk set, so a write can never overwrite
+  // The node signs each record for one exact hub and merge file (ctx)
+  // and adds it to the on-disk set, so a write can never overwrite
   // another record. Deletes are signed tombstones, edits/re-toggles are new
   // versions of the same id. The node folds every version to its live winners
   // for the DB, so the reads/feeds queries stay unchanged.
@@ -481,12 +481,58 @@ class User {
     return ["topics", "comments", "topic_votes", "comment_votes", "reports"];
   }
 
-  collectionPath(collection) {
-    return "data/users/" + this.userDir() + "/" + collection + ".json";
+  // Capture the destination before reading or signing. For a moderator this
+  // is the original poster's directory, while the signer is the moderator.
+  recordTarget(collection, directory = this.userDir()) {
+    const path = "data/users/" + directory + "/" + collection + ".json";
+    const hub = Page.site_info.content?.address || Page.site_info.address || Page.site_address;
+    return {
+      directory, path, context: hub && hub + "/" + path,
+      signer: Page.site_info.auth_address,
+      hybrid: Page.server_info?.hybrid_record_signing === true || !!Page.site_info.content?.epix_record_keys
+    };
   }
 
-  contentPathFor(user_dir) {
-    return "data/users/" + user_dir + "/content.json";
+  hasRecordProof(signed) {
+    const proof = signed.epix_record_proof;
+    return proof?.v === 1 && proof.signer === signed.author &&
+      typeof proof.ml_dsa_65 === "string" && proof.ml_dsa_65.length > 0 &&
+      typeof proof.signature === "string" && proof.signature.length > 0;
+  }
+
+  // Always request a scoped signature. The node verifies the proofs when
+  // merging. Check the response here before sending anything to fileWrite.
+  signRecord(target, record, cb) {
+    const fail = reason => {
+      Page.cmd("wrapperNotification", ["error", "Record was not signed: " + reason]);
+      cb(null);
+    };
+    const identityError = "Your signing identity changed. Please try again.";
+    if (target.signer !== Page.site_info.auth_address) return fail(identityError);
+    Page.cmd("recordSign", [record, target.path], signed => {
+      if (signed?.error || typeof signed?.sign !== "string" || !signed.sign) {
+        return fail(signed?.error || "No signature returned.");
+      }
+      if (!target.context || signed.ctx !== target.context) {
+        return fail("The signature must match this forum and file. Please update EpixNet.");
+      }
+      if (target.signer !== Page.site_info.auth_address || signed.author !== target.signer) return fail(identityError);
+      if ((target.hybrid || signed.epix_record_proof !== undefined) && !this.hasRecordProof(signed)) {
+        return fail("Missing or incomplete ML-DSA proof. Please update EpixNet.");
+      }
+      if (!signed.epix_record_proof && !this.legacySigningNotice) {
+        this.legacySigningNotice = true;
+        Page.cmd("wrapperNotification", ["info", "This node signs forum records with secp256k1 only. Update EpixNet for hybrid signatures."]);
+      }
+      cb(signed);
+    });
+  }
+
+  signAndSaveRecord(target, record, cb) {
+    this.signRecord(target, record, signed => {
+      if (signed) this.saveRecords(target, [signed], cb);
+      else if (cb) cb(false);
+    });
   }
 
   // A 128-bit random nonce (hex): the entropy that makes a nonce-based post_id
@@ -498,8 +544,8 @@ class User {
   }
 
   // Read a collection's merge file (all signed record versions).
-  getRecords(collection, cb) {
-    Page.cmd("fileGet", {"inner_path": this.collectionPath(collection), "required": false}, (data) => {
+  getRecords(target, cb) {
+    Page.cmd("fileGet", {"inner_path": target.path, "required": false}, (data) => {
       var container = data ? JSON.parse(data) : null;
       if (!container || !container.post) container = {"record_format": "epix-orset-1", "post": []};
       cb(container);
@@ -510,46 +556,60 @@ class User {
   // publish declares them, so the first content.json signing auto-declares all
   // of them at once (files first seen in a later publish would otherwise be
   // signed as hashed last-writer-wins files).
-  ensureCollections(cb) {
-    var pending = this.mergeCollections().slice();
-    var next = () => {
-      if (!pending.length) { if (cb) cb(); return; }
-      var path = "data/users/" + this.userDir() + "/" + pending.shift() + ".json";
-      Page.cmd("fileGet", {"inner_path": path, "required": false}, (data) => {
-        if (data != null) {
+  ensureCollections(directory, cb) {
+    // Listing names avoids pulling every multi-megabyte collection into the
+    // browser after each vote. Only initialize files absent from that list.
+    const base = "data/users/" + directory;
+    Page.cmd("dirList", {inner_path: base}, names => {
+      if (!Array.isArray(names)) return cb(names?.error || "Unable to list existing collections.");
+      const pending = this.mergeCollections().map(name => name + ".json").filter(name => !names.includes(name));
+      const empty = Text.jsonEncode({"record_format": "epix-orset-1", "post": []});
+      const next = () => {
+        if (!pending.length) return cb();
+        Page.cmd("fileWrite", [base + "/" + pending.shift(), empty], result => {
+          if (result !== "ok") return cb(result?.error || "Unable to initialize a collection.");
           next();
-        } else {
-          var empty = {"record_format": "epix-orset-1", "post": []};
-          Page.cmd("fileWrite", [path, Text.jsonEncode(empty)], () => next());
-        }
-      });
-    };
-    next();
+        });
+      };
+      next();
+    });
   }
 
-  // Write ONE signed record to my <collection>.json and publish my content.json.
-  // The node union-merges the record into the on-disk set (never overwriting
-  // other records) and signs+bumps content.json (auto-declaring the merge
-  // files), which propagates the merge. cb(true) on success, cb(false) on error.
-  saveRecord(collection, record, cb) {
-    var container = {"record_format": "epix-orset-1", "post": [record]};
-    Page.cmd("fileWrite", [this.collectionPath(collection), Text.jsonEncode(container)], (res_write) => {
-      if (res_write !== "ok") {
-        Page.cmd("wrapperNotification", ["error", "File write error: " + (res_write && res_write.error ? res_write.error : res_write)]);
+  // Preserve every field returned by recordSign, including ctx and proof.
+  // Union-merge a single action or a batch of migrated records in one write.
+  saveRecords(target, records, cb) {
+    const container = {"record_format": "epix-orset-1", "post": records};
+    const moderation = records[0].moderated === true;
+    Page.cmd("fileWrite", [target.path, Text.jsonEncode(container)], result => {
+      if (result !== "ok") {
+        const error = result?.error || result;
+        const message = /max_size/.test(error)
+          ? "This collection reached the forum's size limit. Contact the forum owner to increase the limit."
+          : "File write error: " + error;
+        Page.cmd("wrapperNotification", ["error", message]);
         if (cb) cb(false);
         return;
       }
-      this.ensureCollections(() => {
-        Page.cmd("sitePublish", {"inner_path": this.contentPathFor(this.userDir())}, (res_pub) => {
-          this.checkCert("updaterules"); // Update used space
-          var published = res_pub === "ok" || res_pub === true;
-          if (!published) {
-            var error = res_pub?.error || res_pub || "No response from publishing service.";
-            Page.cmd("wrapperNotification", ["error", "Record saved locally, but publishing failed: " + error]);
-          }
-          if (cb) cb(published);
-        });
-      });
+      // A moderator must never initialize files in another user's directory.
+      if (moderation) this.publishRecords(target, cb);
+      else this.ensureCollections(target.directory, error => this.publishRecords(target, cb, error));
+    });
+  }
+
+  publishRecords(target, cb, problem) {
+    const fail = error => {
+      Page.cmd("wrapperNotification", ["error", "Record saved locally, but publishing failed: " + error]);
+      if (cb) cb(false);
+    };
+    if (problem) return fail(problem);
+    if (target.signer !== Page.site_info.auth_address) return fail("Your signing identity changed.");
+    const path = "data/users/" + target.directory + "/content.json";
+    Page.cmd("sitePublish", {"inner_path": path}, result => {
+      if (target.directory === this.userDir()) this.checkCert("updaterules");
+      if (result !== "ok" && result !== true) {
+        return fail(result?.error || result || "No response from publishing service.");
+      }
+      if (cb) cb(true);
     });
   }
 
@@ -565,15 +625,7 @@ class User {
       "date_added": Time.timestamp()
     };
     for (var k in fields) if (fields[k] !== undefined) record[k] = fields[k];
-    Page.cmd("recordSign", [record], (signed) => {
-      if (!signed || signed.error) {
-        var error = signed?.error || "No signature returned.";
-        Page.cmd("wrapperNotification", ["error", "Record was not signed: " + error]);
-        if (cb) cb(false);
-        return;
-      }
-      this.saveRecord(collection, signed, cb);
-    });
+    this.signAndSaveRecord(this.recordTarget(collection), record, cb);
   }
 
   // Edit or DELETE (tombstone) an existing nonce-based item found by an app id
@@ -582,7 +634,8 @@ class User {
   // merge supersedes the prior version; a delete writes a signed tombstone.
   // cb(true/false); cb(false) if no such item is present locally.
   editRecordById(collection, id_field, id_value, changes, deleted, cb) {
-    this.getRecords(collection, (container) => {
+    const target = this.recordTarget(collection);
+    this.getRecords(target, (container) => {
       var maxClock = 0, orig = null;
       container.post.forEach((r) => {
         if (r[id_field] === id_value) {
@@ -592,7 +645,7 @@ class User {
       });
       if (!orig) { if (cb) cb(false); return; }
       var record = {};
-      var skip = {author: 1, sign: 1, clock: 1, supersedes: 1, deleted: 1, moderated: 1, post_id: 1};
+      var skip = {author: 1, sign: 1, ctx: 1, epix_record_proof: 1, clock: 1, supersedes: 1, deleted: 1, moderated: 1, post_id: 1};
       for (var k in orig) if (!skip[k]) record[k] = orig[k]; // keep nonce, date_added, app fields
       record["clock"] = Math.max(maxClock + 1, Date.now());
       record["supersedes"] = maxClock;
@@ -603,10 +656,8 @@ class User {
         for (var c in changes) if (changes[c] !== undefined) record[c] = changes[c];
         record["modified"] = Math.floor(Date.now() / 1000);
       }
-      Page.cmd("recordSign", [record], (signed) => {
-        if (!signed || signed.error) { if (cb) cb(false); return; }
-        this.saveRecord(collection, signed, cb);
-      });
+      if (orig?.epix_record_proof) target.hybrid = true;
+      this.signAndSaveRecord(target, record, cb);
     });
   }
 
@@ -615,7 +666,8 @@ class User {
   // record and a delete (deleted:true) writes a tombstone for the same key.
   // `fields` are the app columns (skipped on a tombstone). cb(true/false).
   editRecord(collection, key, fields, deleted, cb) {
-    this.getRecords(collection, (container) => {
+    const target = this.recordTarget(collection);
+    this.getRecords(target, (container) => {
       var maxClock = 0, orig = null;
       container.post.forEach((r) => {
         if (r.key === key) {
@@ -634,10 +686,8 @@ class User {
       if (deleted !== true) {
         for (var k in fields) if (fields[k] !== undefined) record[k] = fields[k];
       }
-      Page.cmd("recordSign", [record], (signed) => {
-        if (!signed || signed.error) { if (cb) cb(false); return; }
-        this.saveRecord(collection, signed, cb);
-      });
+      if (orig?.epix_record_proof) target.hybrid = true;
+      this.signAndSaveRecord(target, record, cb);
     });
   }
 
@@ -650,10 +700,8 @@ class User {
   // so a moderator can tombstone another user's item without re-signing content.
   // Never edits content - it can only tombstone. cb(true/false).
   moderateDelete(target_dir, collection, id_field, id_value, cb) {
-    var path = "data/users/" + target_dir + "/" + collection + ".json";
-    Page.cmd("fileGet", {"inner_path": path, "required": false}, (raw) => {
-      var container = raw ? JSON.parse(raw) : null;
-      if (!container || !container.post) { if (cb) cb(false); return; }
+    const target = this.recordTarget(collection, target_dir);
+    this.getRecords(target, (container) => {
       var maxClock = 0, orig = null;
       container.post.forEach((r) => {
         if (r[id_field] === id_value) {
@@ -673,16 +721,8 @@ class User {
       };
       if (orig.nonce != null) record["nonce"] = orig.nonce;
       if (orig.key != null) record["key"] = orig.key;
-      Page.cmd("recordSign", [record], (signed) => {
-        if (!signed || signed.error) { if (cb) cb(false); return; }
-        var tombstone = {"record_format": "epix-orset-1", "post": [signed]};
-        Page.cmd("fileWrite", [path, Text.jsonEncode(tombstone)], (res_write) => {
-          if (res_write !== "ok") { if (cb) cb(false); return; }
-          Page.cmd("sitePublish", {"inner_path": this.contentPathFor(target_dir)}, (res_pub) => {
-            if (cb) cb(res_pub === "ok" || res_pub === true);
-          });
-        });
-      });
+      if (orig.epix_record_proof) target.hybrid = true;
+      this.signAndSaveRecord(target, record, cb);
     });
   }
 
@@ -690,28 +730,19 @@ class User {
   // and publish once. ADDITIVE + per-item idempotent: only signs items whose
   // `id_field` is not already present.
   migrateCollection(collection, records, id_field, cb) {
-    var done = () => { if (cb) cb(); };
+    const done = (ok = true) => { if (cb) cb(ok); };
     if (!records || !records.length) return done();
-    this.getRecords(collection, (container) => {
-      var have = {};
-      container.post.forEach((r) => { if (r[id_field] != null) have[r[id_field]] = true; });
-      var todo = records.filter((r) => r && r[id_field] != null && !have[r[id_field]]);
+    const target = this.recordTarget(collection);
+    this.getRecords(target, (container) => {
+      const have = new Set(container.post.map(r => String(r[id_field])));
+      const todo = records.filter(r => r && r[id_field] != null && !have.has(String(r[id_field])));
       if (!todo.length) return done();
-      var signed = [];
-      var i = 0;
-      var signNext = () => {
-        if (i >= todo.length) {
-          if (!signed.length) return done();
-          var merged = {"record_format": "epix-orset-1", "post": signed};
-          return Page.cmd("fileWrite", [this.collectionPath(collection), Text.jsonEncode(merged)], () => {
-            this.ensureCollections(() => {
-              Page.cmd("sitePublish", {"inner_path": this.contentPathFor(this.userDir())}, () => done());
-            });
-          });
-        }
-        var rec = todo[i++];
-        Page.cmd("recordSign", [rec], (s) => {
-          if (s && !s.error) signed.push(s);
+      const signed = [];
+      const signNext = () => {
+        if (signed.length === todo.length) return this.saveRecords(target, signed, done);
+        this.signRecord(target, todo[signed.length], result => {
+          if (!result) return done(false);
+          signed.push(result);
           signNext();
         });
       };
@@ -736,7 +767,8 @@ class User {
   migrate(cb) {
     if (this.migrating) { if (cb) cb(); return; }
     this.migrating = true;
-    var finish = () => { this.migrating = false; if (cb) cb(); };
+    const signer = Page.site_info.auth_address;
+    const finish = ok => { this.migrating = false; if (cb) cb(ok); };
     this.getData((data) => {
       // topics
       var topic_records = ((data && data.topic) || []).map((t) => {
@@ -824,17 +856,19 @@ class User {
           "date_added": r.added
         };
       });
-      this.migrateCollection("topics", topic_records, "topic_id", () => {
-        this.migrateCollection("comments", comment_records, "comment_id", () => {
-          this.migrateCollection("topic_votes", topic_vote_records, "key", () => {
-            this.migrateCollection("comment_votes", comment_vote_records, "key", () => {
-              this.migrateCollection("reports", report_records, "key", () => {
-                finish();
-              });
-            });
-          });
-        });
-      });
+      const pending = [
+        ["topics", topic_records, "topic_id"],
+        ["comments", comment_records, "comment_id"],
+        ["topic_votes", topic_vote_records, "key"],
+        ["comment_votes", comment_vote_records, "key"],
+        ["reports", report_records, "key"]
+      ];
+      const next = ok => {
+        if (!ok || signer !== Page.site_info.auth_address) return finish(false);
+        if (!pending.length) return finish(true);
+        this.migrateCollection(...pending.shift(), next);
+      };
+      next(true);
     });
   }
 }
