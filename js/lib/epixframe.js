@@ -89,22 +89,23 @@
       }
     }
 
+    function retryRead(run, attempt, error) {
+      if (attempt >= retries) return finish(run, error ?? new Error('Invalid dbQuery response'));
+      active = undefined;
+      forced ||= run.force;
+      try {
+        const delay = retryDelay(attempt + 1);
+        if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid retry delay');
+        schedule(attempt + 1, delay);
+      } catch (err) {
+        report(err);
+      }
+    }
+
     function received(run, attempt, rows) {
       if (active !== run) return;
       clearTimeout(run.timer);
-      if (!Array.isArray(rows)) {
-        if (attempt >= retries) return finish(run, rows ?? new Error('Invalid dbQuery response'));
-        active = undefined;
-        forced ||= run.force;
-        try {
-          const delay = retryDelay(attempt + 1);
-          if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid retry delay');
-          schedule(attempt + 1, delay);
-        } catch (error) {
-          report(error);
-        }
-        return;
-      }
+      if (!Array.isArray(rows)) return retryRead(run, attempt, rows);
       try {
         // Take the snapshot before the renderer annotates rows in place.
         const snapshot = distinct ? JSON.stringify(rows) : undefined;
@@ -518,7 +519,7 @@
     _watchDbRead(args, cb) {
       const request = {};
       this._watchRequests.set(args, request);
-      this.cmd('dbQuery', args, cb);
+      void this.cmd('dbQuery', args, cb);
       return () => {
         if (request.id != null) delete this._waitingCb[request.id];
       };
@@ -907,6 +908,18 @@
       }
     }
 
+    _onWrapperOpen() {
+      // The wrapper may suppress a brief close, so an open alone also
+      // invalidates outstanding reads. New watches in the hook start once.
+      this._socketClosed = false;
+      for (const watch of this._dbWatches) {
+        watch.reset();
+        watch.invalidate();
+      }
+      this.onOpenWebsocket();
+      this._emit('openWebsocket');
+    }
+
     _onMessage(e) {
       var data = e.data;
       if (!data || typeof data !== 'object' || !data.cmd) return;
@@ -920,15 +933,7 @@
       } else if (cmd === 'ping') {
         this.response(data.id, 'pong');
       } else if (cmd === 'wrapperOpenedWebsocket') {
-        // The wrapper may suppress a brief close, so an open alone also
-        // invalidates outstanding reads. New watches in the hook start once.
-        this._socketClosed = false;
-        for (const watch of this._dbWatches) {
-          watch.reset();
-          watch.invalidate();
-        }
-        this.onOpenWebsocket();
-        this._emit('openWebsocket');
+        this._onWrapperOpen();
       } else if (cmd === 'wrapperClosedWebsocket') {
         this._socketClosed = true;
         for (const watch of this._dbWatches) watch.reset();

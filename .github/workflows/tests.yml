@@ -1,0 +1,35 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  javascript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Check scripts and run unit tests
+        run: |
+          for file in js/*.js js/utils/*.js js/lib/epixframe.js; do node --check "$file"; done
+          node --test tests/*.test.cjs
+      - name: Install the browser test tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.63.0
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - name: Run Chromium tests
+        env:
+          EPIX_BROWSER_TEST_TOOLS: ${{ runner.temp }}/browser/node_modules
+        run: |
+          node --test tests/*.browser.cjs
+          node tests/branding-browser.cjs
