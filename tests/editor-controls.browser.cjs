@@ -39,9 +39,13 @@ async function fixture(t, { admin = false, author = "alice.epix", initializeEdit
   for (const name of ["js/lib/00-jquery.min.js", "js/lib/jquery.csslater.js", "js/lib/jquery.easing.1.3.js", "js/lib/jquery.cssanim.js"]) {
     await page.addScriptTag({ path: path.join(source, name) });
   }
+  await page.addScriptTag({ path: path.join(source, "js/lib/epixframe.js") });
   await page.evaluate(({ admin, author }) => {
     window.LogMixin = { log() {}, logStart() {}, logEnd() {} };
-    window.EpixFrame = class { log() {} logStart() {} logEnd() {} };
+    window.EpixFrame = class extends window.EpixFrame {
+      _connect() {}
+      log() {}
+    };
     window._ = value => value;
     window.Text = {
       toUrl: value => value.replace(/ /g, "-"), formatUsername: value => value,
@@ -91,7 +95,7 @@ async function fixture(t, { admin = false, author = "alice.epix", initializeEdit
     $("#loading-overlay").remove();
     // Empty comments can finish before the topic query returns.
     Page.addInlineEditors();
-    await new Promise(resolve => TopicShow.loadTopic(resolve));
+    TopicShow.watchTopic();
     if (initializeEditors) Page.addInlineEditors();
   }, initializeEditors);
   return page;
@@ -101,6 +105,36 @@ test("topic editors initialize when the topic arrives after comments", async t =
   const page = await fixture(t, { initializeEditors: false });
   assert.equal(await page.evaluate(() => !!$(".topic-full .body").data("editor")), true);
   assert.equal(await page.locator(".topic-full .editable-edit").count(), 2);
+});
+
+test("a live topic edit keeps the draft and cancel reveals the newest body", async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    const editor = $(".topic-full .body").data("editor");
+    editor.startEdit();
+    editor.editor.val("Unsent edit");
+    window.topic = {...window.topic, body: "Changed remotely"};
+    Page.refreshForum("topic");
+  });
+  assert.equal(await page.locator(".topic-full textarea.editor").inputValue(), "Unsent edit");
+  await page.locator(".editbar .cancel").click();
+  assert.equal(await page.locator(".topic-full .body").textContent(), "Changed remotely");
+});
+
+test("a deleted topic stays available until the active draft closes", async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    const editor = $(".topic-full .body").data("editor");
+    editor.startEdit();
+    editor.editor.val("Unsent edit");
+    Page.cmd = (command, params, callback) => {
+      if (command === "dbQuery") callback([]);
+    };
+    Page.refreshForum("topic");
+  });
+  assert.equal(await page.locator(".topic-full textarea.editor").inputValue(), "Unsent edit");
+  await page.locator(".editbar .cancel").click();
+  assert.equal(await page.locator(".topic-full").isVisible(), false);
 });
 
 test("cancel and immediately reopen keeps editing controls usable", async t => {

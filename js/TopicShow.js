@@ -5,6 +5,7 @@ class TopicShow {
     this.topic_user_address = topic_user_address;
     this.topic_uri = this.topic_id + "_" + this.topic_user_address;
     this.topic = null;
+    this.last_comment_added = null;
     // Comment to scroll to once the list renders (a permalink from the
     // newsfeed or an in-page quote anchor), cleared after one jump so a
     // background refresh never yanks the reader back.
@@ -13,10 +14,11 @@ class TopicShow {
 
     this.list_all = false;
     $(".topic-title").css("display", "none");
-    this.loadTopic();
-    this.loadComments("noanim");
+    TopicList.updatePins();
+    this.watchTopic();
+    this.watchComments();
 
-    $(".comment-new .button-submit-form").on("click", () => {
+    $(".comment-new .button-submit-form").off("click.topicShow").on("click.topicShow", () => {
       this.submitComment();
       return false;
     });
@@ -24,7 +26,7 @@ class TopicShow {
     MarkdownEditor.initCommentEditor();
 
     var textarea = $(".comment-new #comment_body");
-    $(".comment-new #comment_body").on("input", () => {
+    $(".comment-new #comment_body").off("input.topicShow").on("input.topicShow", () => {
       // Update used space
       if (User.rules.max_size) {
         var current_size;
@@ -37,10 +39,10 @@ class TopicShow {
       }
     });
 
-    $(".comments-more").on("click", () => {
+    $(".comments-more").off("click.topicShow").on("click.topicShow", () => {
       this.list_all = true;
       $(".comments-more").text("Loading...");
-      this.loadComments("noanim");
+      this.watchComments();
       return false;
     });
 
@@ -76,6 +78,10 @@ class TopicShow {
     return `
      SELECT
       topic.*,
+      (SELECT parent.title FROM topic AS parent
+       JOIN json AS parent_json ON parent_json.json_id = parent.json_id
+       WHERE parent.topic_id || '_' || parent_json.directory = topic.parent_topic_uri
+       LIMIT 1) AS parent_title,
       topic_creator_content.directory AS topic_creator_user_name,
       topic_creator_content.directory AS topic_creator_address,
       topic.topic_id || '_' || topic_creator_content.directory AS row_topic_uri,
@@ -88,14 +94,23 @@ class TopicShow {
      LIMIT 1`;
   }
 
-  loadTopic(cb) {
-    if (!cb) cb = false;
-    this.logStart("Loading topic...");
-
+  watchTopic() {
+    $(".topics > .topic:not(.template)").removeAttr("id");
     $(".topic-full").attr("id", "topic_" + this.topic_uri);
 
-    Page.cmd("dbQuery", [this.queryTopic(this.topic_id, this.topic_user_address)], (res) => {
+    Page.watchForum("topic", this.queryTopic(this.topic_id, this.topic_user_address), res => {
+      // A deep link can open before the author's topics.json arrives.
+      // An empty result can also mean a topic was just deleted.
+      if (!res.length) {
+        this.topic = null;
+        $(".topic-title").hide();
+        $(".topic-full").attr("missing", "true");
+        if (!$(".topic-full textarea.editor").length) $(".topic-full").hide();
+        return;
+      }
+      this.logStart("Loading topic...");
       this.topic = res[0];
+      this.markVisited();
       TopicList.applyTopicData($(".topic-full"), this.topic, "show");
       // The topic query can finish after comments, which initialize their own
       // editors independently. Attach these controls as soon as the topic loads.
@@ -132,16 +147,12 @@ class TopicShow {
           var topic_uri = topic.row_topic_uri;
           if (Moderation.isReported("topic", topic_uri)) {
             menu.addItem(_("Unreport topic"), () => {
-              Moderation.unreportContent("topic", topic_uri, () => {
-                this.loadTopic();
-              });
+              Moderation.unreportContent("topic", topic_uri);
             });
           } else {
             menu.addItem(_("Report topic"), () => {
               var reporter_name = User.xid_name ? User.xid_name + "." + User.xid_tld : "moderator";
-              Moderation.reportContent("topic", topic_uri, "Reported by " + reporter_name, () => {
-                this.loadTopic();
-              });
+              Moderation.reportContent("topic", topic_uri, "Reported by " + reporter_name);
             });
           }
         }
@@ -151,15 +162,11 @@ class TopicShow {
           var pinned_uris = (Moderation.admin_settings && Moderation.admin_settings.pinned_topic_uris) || [];
           if (pinned_uris.indexOf(topic_uri) !== -1) {
             menu.addItem(_("Unpin topic"), () => {
-              Admin.unpinTopic(topic_uri, () => {
-                this.loadTopic();
-              });
+              Admin.unpinTopic(topic_uri, () => Page.redrawForum());
             });
           } else {
             menu.addItem(_("Pin topic"), () => {
-              Admin.pinTopic(topic_uri, () => {
-                this.loadTopic();
-              });
+              Admin.pinTopic(topic_uri, () => Page.redrawForum());
             });
           }
         }
@@ -177,20 +184,15 @@ class TopicShow {
         return false;
       });
 
-      // Topic has parent, update title breadcrumb
-      if (this.topic.parent_topic_uri) {
-        $(".topic-title").css("display", "");
-        var parts = this.topic.parent_topic_uri.split("_");
-        var parent_topic_id = parts[0];
-        var parent_topic_user_address = parts.slice(1).join("_");
-        Page.cmd("dbQuery", [this.queryTopic(parent_topic_id, parent_topic_user_address)], (parent_res) => {
-          var parent_topic = parent_res[0];
-          $(".topic-title").html(
-            "<span class='parent-link'><a href='?Main'>Main</a> &rsaquo;</span> " +
-            "<span class='parent-link'><a href='?Topics:" + parent_topic.row_topic_uri + "/" + Text.toUrl(parent_topic.title) + "'>" + parent_topic.title + "</a> &rsaquo;</span> " +
-            this.topic.title
-          );
-        });
+      // Fetch the breadcrumb with the topic so a late parent can appear
+      // without a second query racing a different discussion.
+      var heading = $(".topic-title").empty().hide();
+      if (this.topic.parent_topic_uri && this.topic.parent_title) {
+        var parent = $("<a>").attr("href", "?Topics:" + this.topic.parent_topic_uri + "/" + Text.toUrl(this.topic.parent_title))
+          .text(this.topic.parent_title);
+        heading.append("<span class='parent-link'><a href='?Main'>Main</a> &rsaquo;</span> ")
+          .append($("<span class='parent-link'>").append(parent, " › "))
+          .append(document.createTextNode(this.topic.title)).show();
       }
 
       // Tipping: compute content hash for the full topic view
@@ -208,22 +210,22 @@ class TopicShow {
         Tipping.loadTipCounts($(".topic-full"));
       }
 
-      $(".topic-full").css("opacity", 1);
+      $(".topic-full").removeAttr("missing").css({display: "", opacity: 1});
       $("body").addClass("page-topic");
 
       this.logEnd("Loading topic...");
-
-      if (cb) cb();
     });
   }
 
-  loadComments(type, cb) {
-    if (!type) type = "show";
-    if (!cb) cb = false;
+  markVisited() {
+    // The topic and its comments load independently and in either order.
+    if (this.last_comment_added == null) return;
+    var visited = this.last_comment_added || this.topic?.added;
+    var key = "topic." + this.topic_uri + ".visited";
+    if (visited && UserPrefs.get(key) !== visited) UserPrefs.set(key, visited);
+  }
 
-    this.logStart("Loading comments...");
-
-    // Load comments
+  queryComments() {
     var query = `
       SELECT
        comment.*,
@@ -241,9 +243,12 @@ class TopicShow {
       query += " LIMIT 60";
     }
 
-    Page.cmd("dbQuery", [query], (comments) => {
+    return query;
+  }
+
+  watchComments() {
+    Page.watchForum("comments", () => this.queryComments(), comments => {
       var focused = $(":focus");
-      this.logEnd("Loading comments...");
       $(".comments .comment:not(.template)").attr("missing", "true");
       var last_comment_dom = null;
       for (let comment of comments) {
@@ -251,9 +256,6 @@ class TopicShow {
         var elem = $(document.getElementById("comment_" + comment_uri));
         if (elem.length === 0) { // Create if not exists
           elem = $(".comment.template").clone().removeClass("template").attr("id", "comment_" + comment_uri).data("topic_uri", this.topic_uri);
-          if (type !== "noanim") {
-            elem.cssSlideDown();
-          }
           this.applyCommentListeners(elem, comment);
           $(".score", elem).attr("id", "comment_score_" + comment_uri).on("click", (e) => this.submitCommentVote(e)); // Submit vote
         }
@@ -279,27 +281,25 @@ class TopicShow {
       }
 
       Page.onPageLoaded();
-      $(".comment[missing]").remove();
+      $(".comment[missing]").not(":has(textarea.editor)").remove();
 
       // Load tip counts for all comments
       Tipping.loadTipCounts($(".comments .comment:not(.template)"));
 
       Page.addInlineEditors();
 
-      if (comments.length === 60) {
+      if (!this.list_all && comments.length === 60) {
         $(".comments-more").css("display", "block");
       } else {
         $(".comments-more").css("display", "none");
       }
 
       // Update last visited
-      var visited_ts = comments.length > 0 ? comments[0].added : this.topic.added;
-      UserPrefs.set("topic." + this.topic_id + "_" + this.topic_user_address + ".visited", visited_ts);
+      this.last_comment_added = comments[0]?.added || 0;
+      this.markVisited();
       focused.focus();
 
       this.focusComment(comments.length);
-
-      if (cb) cb();
     });
   }
 
@@ -316,7 +316,7 @@ class TopicShow {
         this.log("Comment not in view, loading all comments:", this.focus_comment);
         this.focus_comment_expanded = true;
         this.list_all = true;
-        this.loadComments("noanim");
+        this.watchComments();
       } else {
         this.log("Comment not found:", this.focus_comment);
         this.focus_comment = null;
@@ -372,16 +372,12 @@ class TopicShow {
         var comment_uri = comment.comment_id + "_" + comment.user_address;
         if (Moderation.isReported("comment", comment_uri)) {
           menu.addItem(_("Unreport comment"), () => {
-            Moderation.unreportContent("comment", comment_uri, () => {
-              this.loadComments();
-            });
+            Moderation.unreportContent("comment", comment_uri);
           });
         } else {
           menu.addItem(_("Report comment"), () => {
             var reporter_name = User.xid_name ? User.xid_name + "." + User.xid_tld : "moderator";
-            Moderation.reportContent("comment", comment_uri, "Reported by " + reporter_name, () => {
-              this.loadComments();
-            });
+            Moderation.reportContent("comment", comment_uri, "Reported by " + reporter_name);
           });
         }
       }
@@ -391,7 +387,7 @@ class TopicShow {
         menu.addItem(_("Delete comment"), () => {
           if (confirm("Are you sure you want to delete this comment? This action cannot be undone.")) {
             Moderation.deleteContent("comment", comment_uri, () => {
-              this.loadComments();
+              Page.refreshForum("comments");
             });
           }
         });
@@ -410,10 +406,10 @@ class TopicShow {
     // Gecko) and breaks scroll anchoring.
     if (elem.data("rendered_body") !== comment.body) {
       elem.data("rendered_body", comment.body);
-      $(".body", elem).html(Text.toMarked(comment.body, {}));
+      $(".body:not(.editor)", elem).html(Text.toMarked(comment.body, {}));
     }
     $(".user_name", elem).text(display_name).css({"color": Text.toColor(user_name || "anonymous")}).attr("title", comment.user_address);
-    $(".user_name", elem).css("cursor", "pointer").on("click", function() {
+    $(".user_name", elem).css("cursor", "pointer").off("click").on("click", function() {
       window.top.location = "?User:" + comment.user_address;
       return false;
     });
@@ -444,14 +440,9 @@ class TopicShow {
 
     // Reported comment indicator
     var comment_uri_full = comment.comment_id + "_" + comment.user_address;
-    if (Moderation.isReported("comment", comment_uri_full)) {
-      elem.addClass("comment-reported");
-      if (!Moderation.isMod()) {
-        elem.addClass("comment-hidden");
-      }
-    } else {
-      elem.removeClass("comment-reported comment-hidden");
-    }
+    var reported = Moderation.isReported("comment", comment_uri_full);
+    elem.toggleClass("comment-reported", reported);
+    elem.toggleClass("comment-hidden", reported && !Moderation.isMod());
 
     // My comment
     var user_dir = Page.site_info.xid_directory || Page.site_info.auth_address;
@@ -508,7 +499,7 @@ class TopicShow {
       $(".comment-new .button-submit").removeClass("loading");
       if (res) {
         this.log("File written");
-        this.loadComments();
+        Page.refreshForum("comments");
         $(".comment-new #comment_body").val("").delay(600).animate({"height": 72}, {"duration": 1000, "easing": "easeInOutCubic"});
       }
     });

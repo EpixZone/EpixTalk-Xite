@@ -16,7 +16,7 @@ function forum(name) {
   let retry;
   const element = {
     on() { return this; }, css() { return this; }, addClass() { return this; },
-    removeClass() { return this; }, text() { return this; }, each() {},
+    removeClass() { return this; }, hasClass() { return false; }, text() { return this; }, each() {},
     appendTo() { return this; }, one(event, cb) { retry = cb; }
   };
   const context = vm.createContext({

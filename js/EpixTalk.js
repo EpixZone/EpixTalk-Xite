@@ -9,6 +9,7 @@ class EpixTalk extends EpixFrame {
   constructor() {
     super();
     this.MIN_VERSION = "0.0.2";
+    this.forum_views = {};
   }
 
   init() {
@@ -20,6 +21,9 @@ class EpixTalk extends EpixFrame {
     // no final user-content event, so settle after a quiet interval.
     this.sync_timer = null;
     this.waitForTopics(90000);
+    window.addEventListener("pagehide", event => {
+      if (!event.persisted) this.stopForumViews();
+    });
 
     // Autoexpand
     var textareas = $("textarea");
@@ -129,7 +133,10 @@ class EpixTalk extends EpixFrame {
         this.cmd("siteInfo", {}, (site) => {
           this.site_address = site.address;
           this.setSiteinfo(site);
-          Tipping.init();
+          if (!this.tipping_initialized) {
+            Tipping.init();
+            this.tipping_initialized = true;
+          }
           // Load the three independent inputs together. Personal votes can
           // arrive after the first render, moderation must be ready first.
           this.setLoadingProgress(65, "Loading forum settings and moderation...");
@@ -139,7 +146,15 @@ class EpixTalk extends EpixFrame {
             User.updateRole();
             this.updateAdminLink();
             this.setLoadingProgress(100, "Ready!");
-            this.routeUrl(window.location.search.substring(1));
+            // The wrapper sends another open after reconnect. Re-running
+            // the route would attach a second set of submit handlers.
+            if (this.routed && $("body").is(".page-main, .page-topics, .page-topic")) {
+              TopicList.updatePins();
+              this.redrawForum();
+            } else {
+              this.routeUrl(window.location.search.substring(1));
+              this.routed = true;
+            }
             this.hideLoading();
           };
           Moderation.loadAdminSettings(ready);
@@ -181,6 +196,9 @@ class EpixTalk extends EpixFrame {
 
   routeUrl(url) {
     this.log("Routing url:", url);
+    this.stopForumViews();
+    $("body").removeClass("page-main page-topics page-topic page-user page-admin");
+    $(".topic-full").removeAttr("id");
     var match;
     if (match = url.match(/Topic:([0-9]+)_([0-9a-zA-Z.]+)/)) { // Topic
       $("body").addClass("page-topic");
@@ -257,13 +275,10 @@ class EpixTalk extends EpixFrame {
           if (cb) cb(true);
           elem.fancySlideUp();
         } else { // Update
-          if (type === "Topic") {
-            if ($("body").hasClass("page-main") || $("body").hasClass("page-topics")) TopicList.loadTopics("list", function() { if (cb) cb(true); });
-            if ($("body").hasClass("page-topic")) TopicShow.loadTopic(function() { if (cb) cb(true); });
-          }
-          if (type === "Comment") {
-            TopicShow.loadComments("normal", function() { if (cb) cb(true); });
-          }
+          // The write already succeeded. Closing the editor must not
+          // depend on a database reply that can be lost on disconnect.
+          this.refreshForum(type === "Comment" ? "comments" : this.forum_views.topic ? "topic" : "topics");
+          if (cb) cb(true);
         }
       } else {
         if (cb) cb(false);
@@ -335,63 +350,90 @@ class EpixTalk extends EpixFrame {
   // Siteinfo changed
   actionSetSiteInfo(res) {
     var site_info = res.params;
+    // A socket catching up after dropped events can receive an "updated"
+    // snapshot for every xite. Keep the forum's identity and settings.
+    if (!this.isForumInfo(site_info)) return;
+    var oldRole = User.role;
+    var oldSticky = this.site_info.content?.settings?.topic_sticky_uris;
     this.setSiteinfo(site_info);
     User.updateRole();
     this.updateAdminLink();
     this.noteSync(site_info);
-    if (site_info.event && site_info.event[0] === "file_done") {
+    var sticky = this.site_info.content?.settings?.topic_sticky_uris;
+    if (oldRole !== User.role || JSON.stringify(oldSticky) !== JSON.stringify(sticky)) {
+      TopicList.updatePins();
+      this.redrawForum();
+    }
+    if (["file_done", "file_deleted"].includes(site_info.event?.[0])) {
       var changed_file = site_info.event[1];
-      ImageRecovery.fileDone(site_info.address, changed_file);
+      if (typeof changed_file !== "string") return;
+      if (site_info.event[0] === "file_done") ImageRecovery.fileDone(site_info.address, changed_file);
       // Reload admin settings when admin data changes
       if (changed_file.match(/data\/admin\//)) {
         Moderation.loadAdminSettings(() => {
           User.updateRole();
           this.updateAdminLink();
-          // Refresh pinned topic URIs from updated admin settings
-          TopicList.topic_pinned_uris = {};
-          if (Moderation.admin_settings?.pinned_topic_uris) {
-            for (let pinned_uri of Moderation.admin_settings.pinned_topic_uris) {
-              TopicList.topic_pinned_uris[pinned_uri] = 1;
-            }
-          }
+          TopicList.updatePins();
           if ($("body").hasClass("page-admin")) {
             Admin.loadRoles();
             Admin.loadReportedContent();
           }
-          // Refresh views to reflect dismiss/pin changes
-          if ($("body").hasClass("page-topic")) {
-            TopicShow.loadTopic();
-            TopicShow.loadComments("noanim");
-          }
-          if ($("body").hasClass("page-main") || $("body").hasClass("page-topics")) {
-            TopicList.loadTopics("noanim");
-          }
+          this.redrawForum();
         });
-      }
-      if (/^data\/users\/[^/]+\/(data|reports)\.json$/.test(changed_file)) {
+      } else if (/^data\/users\/[^/]+\/(data|reports)\.json$/.test(changed_file)) {
         // Reload moderation reports when user data changes
-        Moderation.loadReports(() => {
-          this.updateAdminLink();
-          if ($("body").hasClass("page-admin")) {
-            Admin.loadReportedContent();
-          }
-        });
+        Moderation.loadReports();
       }
-      // Background sync refresh: no per-row animations (each slide-down reads
-      // as flicker when many files arrive, and animations defeat the
-      // browser's scroll anchoring), and a slower cadence while the initial
-      // download is still fetching files.
-      var refresh_interval = site_info.bad_files > 0 ? 2000 : 500;
-      RateLimit(refresh_interval, () => {
-        if ($("body").hasClass("page-topic")) {
-          TopicShow.loadTopic();
-          TopicShow.loadComments("noanim");
-        }
-        if ($("body").hasClass("page-main") || $("body").hasClass("page-topics")) {
-          TopicList.loadTopics("noanim");
-        }
-      });
     }
+  }
+
+  reportsChanged() {
+    this.updateAdminLink();
+    if ($("body").hasClass("page-admin")) Admin.loadReportedContent();
+    this.redrawForum();
+  }
+
+  isForumInfo(info) {
+    return !!(this.site_address && info && (!info.address || info.address === this.site_address));
+  }
+
+  // One subscription per visible result set. Replacing the search, sort or
+  // page size retires its old listener and any outstanding response.
+  watchForum(name, query, render) {
+    this.forum_views[name]?.watch.unsubscribe();
+    var view = this.forum_views[name] = {};
+    view.watch = this.watchDbQuery(query, null, (rows, isCurrent) => {
+      // Pins and moderation live outside the topic and comment tables.
+      // Reuse the current rows when those settings change.
+      view.redraw = () => {
+        if (isCurrent()) render(rows);
+      };
+      view.redraw();
+    }, {
+      matches: info => {
+        if (!this.isForumInfo(info)) return false;
+        var [kind, path] = info.event;
+        if (kind !== "file_done" && kind !== "file_deleted") return true;
+        if (/^data\/admin\/|\/reports\.json$/.test(path)) return false;
+        if (name === "comments") return !/\/(topics|topic_votes)\.json$/.test(path);
+        if (name === "topic") return !/\/(comments|comment_votes)\.json$/.test(path);
+        return !/\/comment_votes\.json$/.test(path);
+      },
+      onError: error => this.log("DB query error:", error),
+    });
+  }
+
+  refreshForum(name) {
+    this.forum_views[name]?.watch.refresh();
+  }
+
+  redrawForum() {
+    for (let view of Object.values(this.forum_views)) view.redraw?.();
+  }
+
+  stopForumViews() {
+    for (let view of Object.values(this.forum_views)) view.watch.unsubscribe();
+    this.forum_views = {};
   }
 
   // A new pass can spend a while finding peers. Once files arrive,
@@ -408,8 +450,8 @@ class EpixTalk extends EpixFrame {
     if (this.sync_timer !== null) clearTimeout(this.sync_timer);
     this.sync_timer = setTimeout(() => {
       this.sync_timer = null;
-      if ($("body").hasClass("page-main") || $("body").hasClass("page-topics")) {
-        TopicList.loadTopics("noanim");
+      if (this.forum_views.topics && $(".message-big").is(":visible")) {
+        this.forum_views.topics.redraw?.();
       }
     }, delay);
   }
@@ -419,7 +461,7 @@ class EpixTalk extends EpixFrame {
   }
 
   setSiteinfo(site_info) {
-    var changedPath = site_info?.event?.[0] === "file_done" ? site_info.event[1] : null;
+    var changedPath = ["file_done", "file_deleted"].includes(site_info?.event?.[0]) ? site_info.event[1] : null;
     // Progress events (a clone or the user-content sync) arrive as
     // setSiteInfo too, and older nodes send them without the identity fields
     // and with a bare `content`. Replacing the stored info with one of those
