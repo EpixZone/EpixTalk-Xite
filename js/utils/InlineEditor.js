@@ -117,6 +117,9 @@ class InlineEditor {
     $(".publishbar").css("opacity", 1); // Show publishbar
 
     window.onbeforeunload = null;
+    // A deletion or a new page of results can displace an edited row.
+    // Keep the draft until the edit has finished, then retire the row.
+    if (this.elem.closest("[missing]").length) Page.redrawForum();
   }
 
   saveEdit() {
@@ -168,8 +171,9 @@ class InlineEditor {
   }
 
   cancelEdit() {
+    // The editor is a sibling. Its hidden original may have received
+    // a newer version while the draft was open.
     this.stopEdit();
-    this.elem.html(this.content_before);
 
     $('pre code').each(function(i, block) { // Highlight code blocks
       hljs.highlightBlock(block);

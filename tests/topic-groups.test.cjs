@@ -6,19 +6,17 @@ const vm = require("node:vm");
 const { DatabaseSync } = require("node:sqlite");
 
 function listing(parent, search = "", order = "last_activity") {
-  let query;
   const context = vm.createContext({
     window: {}, Date, LogMixin: { logStart() {} }, $: () => ({}),
     UserPrefs: { get: () => order },
-    Page: { site_info: { content: {} }, cmd(name, args) { query = args[0]; } },
+    Page: { site_info: { content: {} } },
     Text: { sqlEscape: text => text.replace(/'/g, "''") },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../js/TopicList.js"), "utf8"), context);
   const list = context.window.TopicList;
   list.parent_topic_uri = parent;
   list.topic_search_query = search;
-  list.loadTopics();
-  return query;
+  return list.queryTopics(list.parseTopicSearchQuery());
 }
 
 function database() {
@@ -122,5 +120,19 @@ test("comment thresholds retain parent metadata while filtering empty and popula
     assert.deepEqual(uris(db, "1_alice.epix", "comments:>0"), ["1_alice.epix", "3_alice.epix"]);
     assert.deepEqual(uris(db, "1_alice.epix", "comments:>10"), ["1_alice.epix"]);
     assert.deepEqual(uris(db, "1_alice.epix", "comments:=0"), ["1_alice.epix", "2_alice.epix"]);
+  } finally { db.close(); }
+});
+
+test("the topic query picks up a late parent without confusing authors", () => {
+  const context = vm.createContext({window: {}, LogMixin: {}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../js/TopicShow.js"), "utf8"), context);
+  const db = database();
+  try {
+    add(db, 1, "Wrong parent", null, 3);
+    add(db, 2, "Discussion", "1_alice.epix", 3, null);
+    const query = db.prepare(context.window.TopicShow.queryTopic(2, "bob.epix"));
+    assert.equal(query.get().parent_title, null);
+    add(db, 1, "Right parent");
+    assert.equal(query.get().parent_title, "Right parent");
   } finally { db.close(); }
 });

@@ -41,7 +41,19 @@ test("a fresh clone starts with empty admin settings and can sign its first pin"
   assert.deepEqual(initial.mods, []);
   assert.deepEqual(initial.pinned_topic_uris, []);
   assert.equal(initial.branding, undefined, "source branding must not be copied into a new forum");
-  assert.equal(typeof await read("data/admin/content.json"), "string", "admin data must have its own manifest");
+  const manifestPath = "data/admin/content.json";
+  const root = JSON.parse(await read("content.json"));
+  assert.equal(root.address, address);
+  // Native Xites sign ordinary includes with the publisher's account.
+  // Only a hybrid_owner include requires the Xite address itself.
+  let signer = address;
+  if (root.epix_publisher?.v === 2 && root.includes[manifestPath].hybrid_owner !== true) {
+    const key = Buffer.from(root.epix_publisher.secp256k1, "base64").toString("hex");
+    signer = await command(address, "eccPubToAddr", [key]);
+    assert.equal(typeof signer, "string");
+  }
+  const initialManifest = JSON.parse(await read(manifestPath));
+  assert.match(initialManifest.signs[signer], /\S/);
 
   const site_info = await command(address, "siteInfo", {});
   assert.equal(site_info.settings.own, true);
@@ -73,5 +85,9 @@ test("a fresh clone starts with empty admin settings and can sign its first pin"
   assert.equal(publishes.length, 1);
   assert.equal(publishes[0].sign, false);
   assert.deepEqual(JSON.parse(await read("data/admin/admin-settings.json")).pinned_topic_uris, [pin]);
-  assert.equal(typeof JSON.parse(await read("data/admin/content.json")).signs[address], "string");
+  const signed = JSON.parse(await read(manifestPath));
+  assert.equal(signed.address, address);
+  assert.equal(signed.inner_path, manifestPath);
+  assert.match(signed.signs[signer], /\S/);
+  assert.notEqual(signed.signs[signer], initialManifest.signs[signer], "the pin must be freshly signed");
 });

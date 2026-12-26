@@ -46,6 +46,18 @@ epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu/
 - **File:** `data/users/epix_talk.db`
 - **Tables:** `topic`, `topic_vote`, `comment`, `comment_vote`, `report`
 
+## Live updates
+
+The topic list, discussion and comments use EpixFrame’s `watchDbQuery`.
+Each active query reads the local database on relevant file changes and
+catches up when the tab becomes visible or the wrapper reconnects. A burst
+during a read queues one more read. Changing a search, sort order or page
+size replaces its subscription and discards any outstanding result.
+
+Reports and pins can change independently of the posts. EpixTalk reapplies
+them to the displayed rows when their own data arrives. An active editor
+keeps its draft even if a remote change removes the row.
+
 ## Tech Stack
 
 - Vanilla ES6 JavaScript (no build step)
@@ -73,13 +85,13 @@ responses. Install Playwright outside the site, then point the tests at it:
 export EPIX_BROWSER_TEST_TOOLS=/path/to/node_modules
 export EPIX_CHROMIUM_PATH=/path/to/chromium
 export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$EPIX_CHROMIUM_PATH"
-node --test tests/editor-controls.browser.cjs tests/avatar-refresh.browser.cjs
+node --test tests/*.browser.cjs
 node tests/branding-browser.cjs
 ```
 
-The checks cover repeated editing, query completion order, delete confirmation
-and failures, avatars during sync, empty and nested groups, admin signing,
-branding persistence and retries, and mobile light/dark layouts. The color tests
+The checks cover live updates, reconnects, search and navigation cleanup,
+moderation, editing, deletion, avatars during sync, empty and nested groups,
+admin signing, branding persistence and mobile light/dark layouts. The color tests
 check OKLab lightness, sRGB gamut, and accent text contrast across hues.
 
 To check clone initialization against a running EpixNet node, use an isolated

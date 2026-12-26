@@ -32,7 +32,7 @@ class TopicList {
     var old_order = UserPrefs.get("topic_list_order_by", "last_activity");
     if (old_order === new_order) return;
     this.setUserOption("topic_list_order_by", new_order);
-    this.loadTopics("list");
+    this.watchTopics();
   }
 
   initListModeSwitcher() {
@@ -48,10 +48,11 @@ class TopicList {
     var old_mode = UserPrefs.get("topic_list_mode", "normal");
     if (old_mode === new_mode) return;
     this.setUserOption("topic_list_mode", new_mode);
-    this.loadTopics("list");
+    Page.redrawForum();
   }
 
-  actionList(parent_topic_id, parent_topic_user_address) {
+  updatePins() {
+    this.topic_sticky_uris = {};
     if (Page.site_info.content?.settings?.topic_sticky_uris) {
       for (let topic_sticky_uri of Page.site_info.content.settings.topic_sticky_uris) {
         this.topic_sticky_uris[topic_sticky_uri] = 1;
@@ -65,10 +66,14 @@ class TopicList {
         this.topic_pinned_uris[pinned_uri] = 1;
       }
     }
+  }
 
+  actionList(parent_topic_id, parent_topic_user_address) {
+    this.updatePins();
     $(".topics-loading").cssLater("top", "0px", 200);
 
     // Topic group listing
+    this.parent_topic_uri = undefined;
     if (parent_topic_id) {
       $(".topics-title").html("&nbsp;");
       this.parent_topic_uri = parent_topic_id + "_" + parent_topic_user_address;
@@ -79,10 +84,10 @@ class TopicList {
       $(".topics-title").html(_("Newest topics"));
     }
 
-    this.loadTopics("noanim");
+    this.watchTopics();
 
     // Show create new topic form
-    $(".topic-new-link").on("click", () => {
+    $(".topic-new-link").off("click.topicList").on("click.topicList", () => {
       if (Page.site_info.address === "1TaLkFrMwvbNsooF4ioKAY9EuxTBTjipT") {
         $(".topmenu").addClass("highlight");
         $(".topic-new .message").css("display", "block");
@@ -98,12 +103,12 @@ class TopicList {
     });
 
     // Create new topic
-    $(".topic-new .button-submit").on("click", () => {
+    $(".topic-new .button-submit").off("click.topicList").on("click.topicList", () => {
       this.submitCreateTopic();
       return false;
     });
 
-    $(".topic-new .topic_type").on("click", () => {
+    $(".topic-new .topic_type").off("click.topicList").on("click.topicList", () => {
       this.log("Create menu");
       var menu = new Menu($(".topic_type"));
       menu.addItem(_("Create a topic"), () => {
@@ -132,36 +137,36 @@ class TopicList {
       return false;
     });
 
-    $(".topics-more").on("click", () => {
+    $(".topics-more").off("click.topicList").on("click.topicList", () => {
       this.limit += 100;
       $(".topics-more").text("Loading...");
-      this.loadTopics("noanim");
+      this.watchTopics();
       return false;
     });
 
     // Search
-    $(".topic-search-button").on("click", () => {
+    $(".topic-search-button").off("click.topicList").on("click.topicList", () => {
       this.limit = 31;
       this.topic_search_query = $(".topic-search").val();
       $(".topic-search-clear").css("display", this.topic_search_query ? "" : "none");
-      this.loadTopics("list");
+      this.watchTopics();
       return false;
     });
-    $(".topic-search").on("keypress", (e) => {
+    $(".topic-search").off("keypress.topicList").on("keypress.topicList", (e) => {
       if (e.keyCode === 13) {
         this.limit = 31;
         this.topic_search_query = e.currentTarget.value;
         $(".topic-search-clear").css("display", this.topic_search_query ? "" : "none");
-        this.loadTopics("list");
+        this.watchTopics();
         return false;
       }
     });
-    $(".topic-search-clear").on("click", () => {
+    $(".topic-search-clear").off("click.topicList").on("click.topicList", () => {
       $(".topic-search").val("");
       $(".topic-search-clear").css("display", "none");
       this.limit = 31;
       this.topic_search_query = null;
-      this.loadTopics("list");
+      this.watchTopics();
       return false;
     });
 
@@ -290,11 +295,7 @@ class TopicList {
     };
   }
 
-  loadTopics(type, cb) {
-    if (!type) type = "list";
-    if (!cb) cb = false;
-    this.logStart("Load topics...");
-    var search_query = this.parseTopicSearchQuery();
+  queryTopics(search_query) {
     var topic_filter = "topic.type IS NULL";
     if (!search_query.isTypeEnabled("topic", true)) topic_filter += " AND 0";
     if (search_query.nonempty) topic_filter += " AND (" + search_query.where + ")";
@@ -309,7 +310,6 @@ class TopicList {
     }
     var having = "last_action < " + (Date.now()/1000+120) + " AND " + search_query.having;
     if (parent_match) having = "(" + parent_match + ") OR (" + having + ")";
-    var last_elem = $(".topics-list .topic.template");
 
     var sql_sticky;
     if (Page.site_info.content?.settings?.topic_sticky_uris?.length > 0) {
@@ -406,20 +406,17 @@ class TopicList {
       query += " ORDER BY sticky DESC, " + order_col + " LIMIT " + this.limit;
     }
 
-    Page.cmd("dbQuery", [query], (topics) => {
-      if (!Array.isArray(topics)) {
-        this.log("DB query error:", topics?.error || topics);
-        topics = [];
-      }
+    return query;
+  }
 
-      // On a fresh list load (or search), remove stale DOM topics so results
-      // reflect exactly what the query returned rather than leaving unmatched
-      // topics visible from a previous render pass.
-      if (type === "list") {
-        $(".topics-list .topic:not(.template)").remove();
-        last_elem = $(".topics-list .topic.template");
-      }
-
+  watchTopics() {
+    var search_query = this.parseTopicSearchQuery();
+    Page.watchForum("topics", () => this.queryTopics(search_query), rows => {
+      this.logStart("Load topics...");
+      var last_elem = $(".topics-list .topic.template");
+      // Sorting and substituting group activity dates must leave the
+      // subscription's database snapshot unchanged.
+      var topics = rows.map(row => ({...row}));
       var order_by = UserPrefs.get("topic_list_order_by", "last_activity");
       topics.sort(function(a, b) {
         // Sticky topics always pinned to top, then pinned topics below sticky,
@@ -449,6 +446,7 @@ class TopicList {
       });
       var limited = false;
       var topic_parent;
+      var visible = new Set();
 
       for (var i = 0; i < topics.length; i++) {
         var topic = topics[i];
@@ -463,28 +461,33 @@ class TopicList {
           continue; // Don't display it
         }
 
+        if (i + 1 >= this.limit) {
+          limited = true;
+          continue;
+        }
+        visible.add("topic_" + topic_uri);
         var elem = $(document.getElementById("topic_" + topic_uri));
         if (elem.length === 0) { // Create if not exits yet
           elem = $(".topics-list .topic.template").clone().removeClass("template").attr("id", "topic_" + topic_uri);
-          if (type !== "noanim") elem.cssSlideDown();
           this.applyTopicListeners(elem, topic);
         }
 
-        if (i + 1 < this.limit) {
-          // Move the row only when its position actually changed: detaching
-          // and re-inserting every row on every sync refresh breaks the
-          // browser's scroll anchoring and reads as a full-page flicker.
-          if (elem.prev()[0] !== last_elem[0]) {
-            elem.insertAfter(last_elem);
-          }
-        } else {
-          limited = true;
+        // Preserve scroll anchoring when a row is already in place.
+        if (elem.prev()[0] !== last_elem[0]) {
+          elem.insertAfter(last_elem);
         }
         last_elem = elem;
 
         this.applyTopicData(elem, topic);
       }
 
+      // Remove deleted topics and rows pushed off the page by new posts.
+      // Keep an open editor even if its row just left the visible window.
+      $(".topics > .topic:not(.template)").each(function() {
+        if (visible.has(this.id)) $(this).removeAttr("missing");
+        else if (this.querySelector("textarea.editor")) $(this).attr("missing", "true");
+        else $(this).remove();
+      });
       Page.addInlineEditors();
 
       $("body").css({"overflow": "auto", "height": "auto"}); // Auto height body
@@ -499,10 +502,10 @@ class TopicList {
       }
 
       // Set sub-title listing title
-      if (this.parent_topic_uri) {
+      if (this.parent_topic_uri && topic_parent) {
         if (window.Branding) Branding.setTitle(topic_parent.title);
         else Page.cmd("wrapperSetTitle", topic_parent.title + " - EpixTalk");
-        $(".topics-title").html("<span class='parent-link'><a href='?Main'>" + _("Main") + "</a> &rsaquo;</span> " + topic_parent.title);
+        $(".topics-title").html("<span class='parent-link'><a href='?Main'>" + _("Main") + "</a> &rsaquo;</span> ").append(document.createTextNode(topic_parent.title));
       } else if (search_query.nonempty) {
         $(".topics-title").text(_("Search results"));
       } else {
@@ -513,7 +516,7 @@ class TopicList {
       Page.updateScrollHints();
 
       // Load tip counts for visible topics
-      Tipping.loadTipCounts($(".topics-list .topic:not(.template)"));
+      Tipping.loadTipCounts($(".topics > .topic:not(.template)"));
 
       // Show loading / empty forum bigmessage
       if (topics.length === 0) {
@@ -538,8 +541,6 @@ class TopicList {
       } else {
         $(".topics-more").css("display", "none");
       }
-
-      if (cb) cb();
     });
   }
 
@@ -576,16 +577,12 @@ class TopicList {
         var topic_uri = topic.row_topic_uri;
         if (Moderation.isReported("topic", topic_uri)) {
           menu.addItem(_("Unreport topic"), () => {
-            Moderation.unreportContent("topic", topic_uri, () => {
-              this.loadTopics();
-            });
+            Moderation.unreportContent("topic", topic_uri);
           });
         } else {
           menu.addItem(_("Report topic"), () => {
             var reporter_name = User.xid_name ? User.xid_name + "." + User.xid_tld : "moderator";
-            Moderation.reportContent("topic", topic_uri, "Reported by " + reporter_name, () => {
-              this.loadTopics();
-            });
+            Moderation.reportContent("topic", topic_uri, "Reported by " + reporter_name);
           });
         }
       }
@@ -594,15 +591,11 @@ class TopicList {
         var topic_uri = topic.row_topic_uri;
         if (window.TopicList.topic_pinned_uris[topic_uri]) {
           menu.addItem(_("Unpin topic"), () => {
-            Admin.unpinTopic(topic_uri, () => {
-              this.loadTopics();
-            });
+            Admin.unpinTopic(topic_uri, () => Page.redrawForum());
           });
         } else {
           menu.addItem(_("Pin topic"), () => {
-            Admin.pinTopic(topic_uri, () => {
-              this.loadTopics();
-            });
+            Admin.pinTopic(topic_uri, () => Page.redrawForum());
           });
         }
       }
@@ -611,7 +604,7 @@ class TopicList {
         menu.addItem(_("Delete topic"), () => {
           if (confirm("Are you sure you want to delete this topic? This action cannot be undone.")) {
             Moderation.deleteContent("topic", topic.row_topic_uri, () => {
-              this.loadTopics();
+              Page.refreshForum("topics");
             });
           }
         });
@@ -626,7 +619,7 @@ class TopicList {
     if (!type) type = "list";
     var title_hash = Text.toUrl(topic.title);
     var topic_uri = topic.row_topic_uri;
-    $(".title .title-link", elem).text(topic.title);
+    $(".title .title-link:not(.editor)", elem).text(topic.title);
     $(".title .title-link, a.image, .comment-num", elem).attr("href", "?Topic:" + topic_uri + "/" + title_hash);
     elem.data("topic_uri", topic_uri);
 
@@ -659,33 +652,26 @@ class TopicList {
     if (elem.data("rendered_body_key") !== render_key) {
       elem.data("rendered_body_key", render_key);
       if (type === "show") {
-        $(".body", elem).html(Text.toMarked(body, {}));
+        $(".body:not(.editor)", elem).html(Text.toMarked(body, {}));
       } else {
         // Remove any previous mode class
         elem[0].className = elem[0].className.replace(/\b\w+-mode\b/g, "").trim();
         elem.addClass(topic_list_mode + "-mode");
 
         if (topic_list_mode === "tiny" || topic_list_mode === "brief") {
-          $(".body", elem).text("");
+          $(".body:not(.editor)", elem).text("");
         } else if (topic_list_mode === "full") {
-          $(".body", elem).html(Text.toMarked(body, {}));
+          $(".body:not(.editor)", elem).html(Text.toMarked(body, {}));
         } else {
           // normal: single truncated line
           var preview = body.replace(/[\n\r]+/g, " ").trim();
-          $(".body", elem).html(Text.toMarkedInline(preview, {"sanitize": true}));
+          $(".body:not(.editor)", elem).html(Text.toMarkedInline(preview, {"sanitize": true}));
         }
       }
     }
 
-    if (window.TopicList.topic_sticky_uris[topic_uri]) {
-      elem.addClass("topic-sticky");
-    }
-
-    if (window.TopicList.topic_pinned_uris[topic_uri]) {
-      elem.addClass("topic-pinned");
-    } else {
-      elem.removeClass("topic-pinned");
-    }
+    elem.toggleClass("topic-sticky", !!this.topic_sticky_uris[topic_uri]);
+    elem.toggleClass("topic-pinned", !!this.topic_pinned_uris[topic_uri]);
 
     // Last activity and comment num
     var last_action = Math.max(topic.last_comment || 0, topic.added || 0);
@@ -771,15 +757,9 @@ class TopicList {
     }
 
     // Reported topic indicator
-    if (Moderation.isReported("topic", topic_uri)) {
-      elem.addClass("topic-reported");
-      if (!Moderation.isMod()) {
-        // Hide reported content from regular users
-        elem.addClass("topic-hidden");
-      }
-    } else {
-      elem.removeClass("topic-reported topic-hidden");
-    }
+    var reported = Moderation.isReported("topic", topic_uri);
+    elem.toggleClass("topic-reported", reported);
+    elem.toggleClass("topic-hidden", reported && !Moderation.isMod());
 
     // Tipping: compute content hash and store on element
     if (topic.topic_creator_address && topic.topic_id) {
@@ -835,7 +815,7 @@ class TopicList {
         } else if (topic.parent_topic_uri && this.parent_topic_uri !== topic.parent_topic_uri) {
           window.top.location = "?Topics:" + topic.parent_topic_uri;
         } else {
-          this.loadTopics();
+          Page.refreshForum("topics");
         }
         // Follow topic comments
         window.TopicShow.topic_uri = topic.topic_id + "_" + user_dir;

@@ -103,6 +103,9 @@ class Moderation {
         }
       }
       this.loaded = true;
+      // Apply local reports and coalesced file events once, after the
+      // snapshot is current. Initial routing still waits for all inputs.
+      if (Page.routed) Page.reportsChanged();
       for (let callback of callbacks) callback(true);
       if (request.dirty) this.loadReports();
     };
