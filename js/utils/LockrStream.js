@@ -17,7 +17,7 @@ const LockrStream = (() => {
         clearTimeout(timer);
         workers.removeEventListener("controllerchange", finish);
         if (workers.controller?.scriptURL === script.href) resolve();
-        else reject(new Error("Could not start streaming. Reopen this topic and try again."));
+        else reject(new Error("Could not start streaming. Reopen this page and try again."));
       }
       const timer = setTimeout(finish, 10000);
       workers.addEventListener("controllerchange", finish);

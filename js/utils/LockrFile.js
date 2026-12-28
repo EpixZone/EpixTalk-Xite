@@ -16,32 +16,8 @@ const LockrFile = (() => {
   const aliases = new Map([["audio/mp3", "audio/mpeg"], ["audio/x-m4a", "audio/mp4"],
     ["audio/x-wav", "audio/wav"], ["audio/x-flac", "audio/flac"], ["audio/x-aac", "audio/aac"]]);
 
-  // Same canonical Bech32 and Bech32m address checks as EpixPost.
-  function validAddress(value) {
-    const hybrid = value.length === 63;
-    if ((!hybrid && value.length !== 43) || !value.startsWith("epix1")) return false;
-    const words = [3, 3, 3, 3, 0, 5, 16, 9, 24];
-    for (const letter of value.slice(5)) {
-      const word = "qpzry9x8gf2tvdw0s3jn54khce6mua7l".indexOf(letter);
-      if (word < 0) return false;
-      words.push(word);
-    }
-    if (hybrid && (words.at(-7) & 15)) return false;
-    return polymod(words) === (hybrid ? 0x2bc830a3 : 1);
-  }
-
-  function polymod(words) {
-    const generators = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
-    let checksum = 1;
-    for (const word of words) {
-      const top = checksum >>> 25;
-      checksum = ((checksum & 0x1ffffff) << 5) ^ word;
-      for (const [bit, generator] of generators.entries()) {
-        if ((top >>> bit) & 1) checksum ^= generator;
-      }
-    }
-    return checksum;
-  }
+  const links = (typeof window === "undefined" ? require("../lib/epixframe.js") : window).EpixFrame.links;
+  const { validAddress } = links;
 
   function parse(href) {
     const match = /^epix:\/\/(epix1[a-z0-9]{38,58})\/\?file=([0-9a-f]{32})$/.exec(href);
@@ -53,57 +29,22 @@ const LockrFile = (() => {
     return typeof EpixAvatar !== "undefined" && EpixAvatar.isProfilePicture(href);
   }
 
-  // Match the original path, before a URL parser can collapse dot segments.
-  // A local web address alone is never enough to identify a Lockr file.
-  function portableUrl(href) {
-    const web = /^https?:\/\/(\[::1\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/.*)$/i.exec(href);
-    if (!web || (web[2] && (+web[2] < 1 || +web[2] > 65535))) return null;
-    const host = web[1].toLowerCase();
-    let target;
-    if (["127.0.0.1", "localhost", "[::1]"].includes(host)) {
-      target = web[3].slice(1);
-    } else {
-      const alias = /^(epix1[a-z0-9]+)\.(?:content\.)?epix$/.exec(host);
-      const local = /^(epix1[a-z0-9]{58})\.localhost$/.exec(host);
-      const legacy = /^epix-(epix1[a-z0-9]{38})\.localhost$/.exec(host);
-      const address = (alias || local || legacy)?.[1];
-      if (!address) return null;
-      target = address + web[3];
-    }
-    const ref = "epix://" + target;
-    return isPicture(ref) || parse(ref) ? ref : null;
+  // The caller chooses which Xite links are safe to publish. No other
+  // local URLs, paths or parameters are eligible for a preview.
+  function accepts(href) {
+    return isPicture(href) || !!parse(href);
   }
 
-  // Track Markdown code even outside the pasted selection. All offsets are
-  // in the original draft so multiple replacements do not shift the range.
-  function portableText(text, start = 0, end = text.length) {
-    if (!/https?:\/\//i.test(text)) return text;
-    let fence = "";
-    return text.replace(/^.*$/gm, (line, offset) => {
-      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if (fence) {
-        if (marker?.[1].startsWith(fence) && !line.slice(marker[0].length).trim()) fence = "";
-        return line;
-      }
-      if (marker) {
-        fence = marker[1];
-        return line;
-      }
-      if (/^(?: {4}|\t)/.test(line) || offset + line.length <= start || offset >= end) return line;
-      let code = 0;
-      const tokens = /`+|(?<![^\s([{"'“<])https?:\/\/[^\s<>"'`]+/gi;
-      return line.replace(tokens, (token, index) => {
-        if (token[0] === "`") {
-          if (!code || code === token.length) code = code ? 0 : token.length;
-          return token;
-        }
-        if (code || offset + index < start || token.length > 384) return token;
-        const href = token.replace(/[.,!;:?)\]}”]+$/, "");
-        if (offset + index + href.length > end) return token;
-        const ref = portableUrl(href);
-        return ref ? ref + token.slice(href.length) : token;
-      });
-    });
+  function portableText(text, start, end) {
+    return links.portableText(text, accepts, start, end);
+  }
+
+  function portablePaste(value, start, end, pasted) {
+    return links.portablePaste(value, start, end, pasted, accepts);
+  }
+
+  function installPaste(root, selector) {
+    return links.installPaste(root, accepts, selector);
   }
 
   function mediaType({ type, name }) {
@@ -122,6 +63,15 @@ const LockrFile = (() => {
     return info;
   }
 
+  async function digest(bytes) {
+    if (globalThis.crypto?.subtle) {
+      const hash = await crypto.subtle.digest("SHA-512", bytes);
+      return Array.from(new Uint8Array(hash, 0, 32), byte => byte.toString(16).padStart(2, "0")).join("");
+    }
+    if (globalThis.ethers) return ethers.sha512(bytes).slice(2, 66);
+    throw new Error("Use a secure EpixNet tab to verify this preview, or open the file in Lockr.");
+  }
+
   // fileNeed verifies the node's current version. Also compare each response
   // to the same snapshot, so a sync cannot mix versions during playback.
   async function verified(request, path, info, binary) {
@@ -133,7 +83,7 @@ const LockrFile = (() => {
     const expected = binary ? 4 * Math.ceil(info.size / 3) : info.size;
     check(result.length <= expected);
     const bytes = binary ? Uint8Array.from(atob(result), c => c.codePointAt(0)) : new TextEncoder().encode(result);
-    check(bytes.length === info.size && ethers.sha512(bytes).slice(2, 66) === info.sha512,
+    check(bytes.length === info.size && await digest(bytes) === info.sha512,
       "The file changed or is incomplete. Close and reopen the preview.");
     return binary ? bytes : JSON.parse(result);
   }
@@ -221,7 +171,8 @@ const LockrFile = (() => {
     return reader(selected(catalog, link.id), root.files_optional, request, signal);
   }
 
-  return { parse, validAddress, open, isPicture, portableText };
+  return { parse, validAddress, open, isPicture, portableText, portablePaste, installPaste };
 })();
 
+if (typeof window !== "undefined") window.LockrFile = LockrFile;
 if (typeof module !== "undefined") module.exports = LockrFile;

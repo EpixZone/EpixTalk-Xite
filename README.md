@@ -40,6 +40,9 @@ the viewer can buffer up to 16 MiB in memory. PDFs render page by page
 with a local PDF.js worker and range reads. HTML and SVG stay out of
 the viewer.
 
+`EpixFrame.links` handles portable URLs. The Xite uses `js/utils/LockrFile.js`
+to restrict conversion to pinned xID pictures and exact file shares.
+
 Include `lockr-worker.js` and `js/lib/lockr/` when signing a release.
 The worker, PDF viewer and PDF.js 6.5.438 bundles come from
 [Epix Lockr](https://github.com/EpixZone/EpixLockr-Xite/tree/22896f067284696d2cb24b965dd330dcc81dd37f).

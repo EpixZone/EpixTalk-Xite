@@ -11,13 +11,20 @@ window.LockrViewer = (() => {
 
   // Only the signed xID photo slot is public by default. The avatar helper
   // waits for visibility and asks this reader's node for the pinned revision.
-  function picture(href, caption) {
+  function picture(href, caption, manual) {
+    if (manual) {
+      const show = element("button", "button button-small lockr-show", "Show image");
+      show.type = "button";
+      show.addEventListener("click", () => show.replaceWith(picture(href, caption)));
+      return show;
+    }
     const image = element("img", "lockr-picture lockr-media");
     const name = href.split("/").at(-2);
     image.alt = caption && caption !== href ? caption : "Profile picture for " + name;
     image.width = image.height = 256;
     image.addEventListener("error", () => {
-      const retry = element("button", "image-retry", _("Image unavailable. Retry"));
+      const message = "Image unavailable. Retry";
+      const retry = element("button", "image-retry", typeof _ === "function" ? _(message) : message);
       retry.type = "button";
       retry.addEventListener("click", () => retry.replaceWith(picture(href, caption)));
       image.replaceWith(retry);
@@ -26,8 +33,8 @@ window.LockrViewer = (() => {
     return image;
   }
 
-  function card(href, caption) {
-    if (LockrFile.isPicture(href)) return picture(href, caption);
+  function card(href, caption, manualPictures) {
+    if (LockrFile.isPicture(href)) return picture(href, caption, manualPictures);
     const file = LockrFile.parse(href);
     if (!file) return null;
     const panel = element("span", "lockr-card");
@@ -37,7 +44,7 @@ window.LockrViewer = (() => {
     button.type = "button";
     button.setAttribute("aria-expanded", "false");
     const link = element("a", "lockr-link", "Open in Lockr");
-    link.href = "/" + file.address + "/?file=" + file.id;
+    link.href = window.Page?.localUrl?.(href) || "/" + file.address + "/?file=" + file.id;
     link.target = "_top";
     const actions = element("span", "lockr-actions");
     actions.append(button, link);
@@ -55,7 +62,7 @@ window.LockrViewer = (() => {
     view.button.setAttribute("aria-expanded", "false");
     view.button.textContent = "Preview file";
     view.title.textContent = view.caption;
-    view.status.textContent = "EpixNet may ask to grant Epix Talk read access to this Lockr. Only this file will be previewed.";
+    view.status.textContent = "EpixNet may ask for permission to read this Lockr. Only this file will be previewed.";
   }
 
   function close() {
@@ -94,7 +101,7 @@ window.LockrViewer = (() => {
 
   // Match whole pasted links only. Leave code samples, query strings and
   // surrounding punctuation untouched. Never rewrite attributes as HTML.
-  function replaceLinks(node) {
+  function replaceLinks(node, manualPictures) {
     const text = node.data;
     // Let the two canonical parsers decide which complete tokens are valid.
     const pattern = /(?<![^\s([{"'“])epix:\/\/\S{1,384}(?=\s|$)/g;
@@ -102,7 +109,7 @@ window.LockrViewer = (() => {
     const pieces = [];
     for (const match of text.matchAll(pattern)) {
       const href = match[0].replace(/[.,!;:?)\]}"'”]+$/, "");
-      const panel = card(href);
+      const panel = card(href, null, manualPictures);
       if (!panel) continue;
       pieces.push(text.slice(start, match.index), panel);
       start = match.index + href.length;
@@ -110,7 +117,7 @@ window.LockrViewer = (() => {
     if (pieces.length) node.replaceWith(...pieces, text.slice(start));
   }
 
-  function mount(body) {
+  function mount(body, { manualPictures = false } = {}) {
     if (!body) return;
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     const nodes = [];
@@ -118,15 +125,15 @@ window.LockrViewer = (() => {
       const node = walker.currentNode;
       if (node.data.includes("epix://") && !node.parentElement.closest("a, pre, code, .lockr-card")) nodes.push(node);
     }
-    nodes.forEach(replaceLinks);
+    nodes.forEach(node => replaceLinks(node, manualPictures));
     for (const link of body.querySelectorAll('a[href^="epix://"]')) {
       if (link.closest("pre, code")) continue;
-      const panel = card(link.getAttribute("href"), link.textContent);
+      const panel = card(link.getAttribute("href"), link.textContent, manualPictures);
       if (panel) link.replaceWith(panel);
     }
   }
 
-  // Topic sync may remove or replace a post while a grant or read is pending.
+  // Updates can remove or replace the body while a grant or read is pending.
   new MutationObserver(() => {
     if (current && !current.view.panel.isConnected) close();
   }).observe(document.body, { childList: true, subtree: true });

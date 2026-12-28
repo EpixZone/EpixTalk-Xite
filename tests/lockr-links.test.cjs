@@ -6,7 +6,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
-const context = vm.createContext({ window: {} });
+const context = vm.createContext({ window: { EpixFrame: require("../js/lib/epixframe.js").EpixFrame } });
 vm.runInContext(readFileSync(join(__dirname, "../js/lib/epix-avatar.js"), "utf8"), context);
 context.EpixAvatar = context.window.EpixAvatar;
 const { portableText } = vm.runInContext(

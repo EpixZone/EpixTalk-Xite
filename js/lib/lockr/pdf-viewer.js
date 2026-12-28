@@ -17,7 +17,7 @@ const PdfViewer = (() => {
         script.onerror = () => {
           assets.delete(file);
           script.remove();
-          reject(new Error("Could not load the local PDF viewer. Check that Epix Talk has synced."));
+          reject(new Error("Could not load the local PDF viewer. Check that this Xite has synced."));
         };
         document.head.append(script);
       }));

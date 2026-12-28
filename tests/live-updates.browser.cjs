@@ -301,7 +301,7 @@ test("a Lockr image waits for permission and only the selected comment fetches b
   assert.equal(await cards.count(), 2);
   const photo = cards.first();
   assert.equal(await photo.locator(".lockr-title").textContent(), "Photo");
-  assert.equal(await photo.locator(".lockr-link").getAttribute("href"), "/" + lockrAddress + "/?file=" + fileId);
+  assert.equal(await photo.locator(".lockr-link").getAttribute("href"), "http://forum.test/" + lockrAddress + "/?file=" + fileId);
   assert.deepEqual(await frame.evaluate(() => requests), []);
   const button = photo.locator(".lockr-toggle");
   await button.click();

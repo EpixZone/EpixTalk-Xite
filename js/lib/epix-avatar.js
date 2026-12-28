@@ -26,6 +26,8 @@
   // from the trusted wrapper origin and the exact, validated Lockr path.
   function pictureUrl(origin, source) {
     if (!origin) return null;
+    if (root.EpixFrame?.links) return root.EpixFrame.links.toLocal(source, origin);
+    // Standalone avatar clients can still use older EpixFrame releases.
     var node = new URL(origin);
     var path = source.slice(("epix://" + profileAddress).length);
     if (node.hostname.endsWith(".epix")) {
