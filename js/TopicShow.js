@@ -481,7 +481,7 @@ class TopicShow {
     if (!this.follow.feeds["Comments in this topic"][1].hasClass("selected")) {
       this.follow.feeds["Comments in this topic"][1].trigger("click");
     }
-    var body = $(".comment-new #comment_body").val().trim();
+    var body = LockrFile.portableText($(".comment-new #comment_body").val().trim());
     if (!body) {
       $(".comment-new #comment_body").focus();
       return;

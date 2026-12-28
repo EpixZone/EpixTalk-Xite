@@ -49,6 +49,63 @@ const LockrFile = (() => {
     return { address: match[1], id: match[2] };
   }
 
+  function isPicture(href) {
+    return typeof EpixAvatar !== "undefined" && EpixAvatar.isProfilePicture(href);
+  }
+
+  // Match the original path, before a URL parser can collapse dot segments.
+  // A local web address alone is never enough to identify a Lockr file.
+  function portableUrl(href) {
+    const web = /^https?:\/\/(\[::1\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/.*)$/i.exec(href);
+    if (!web || (web[2] && (+web[2] < 1 || +web[2] > 65535))) return null;
+    const host = web[1].toLowerCase();
+    let target;
+    if (["127.0.0.1", "localhost", "[::1]"].includes(host)) {
+      target = web[3].slice(1);
+    } else {
+      const alias = /^(epix1[a-z0-9]+)\.(?:content\.)?epix$/.exec(host);
+      const local = /^(epix1[a-z0-9]{58})\.localhost$/.exec(host);
+      const legacy = /^epix-(epix1[a-z0-9]{38})\.localhost$/.exec(host);
+      const address = (alias || local || legacy)?.[1];
+      if (!address) return null;
+      target = address + web[3];
+    }
+    const ref = "epix://" + target;
+    return isPicture(ref) || parse(ref) ? ref : null;
+  }
+
+  // Track Markdown code even outside the pasted selection. All offsets are
+  // in the original draft so multiple replacements do not shift the range.
+  function portableText(text, start = 0, end = text.length) {
+    if (!/https?:\/\//i.test(text)) return text;
+    let fence = "";
+    return text.replace(/^.*$/gm, (line, offset) => {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        if (marker?.[1].startsWith(fence) && !line.slice(marker[0].length).trim()) fence = "";
+        return line;
+      }
+      if (marker) {
+        fence = marker[1];
+        return line;
+      }
+      if (/^(?: {4}|\t)/.test(line) || offset + line.length <= start || offset >= end) return line;
+      let code = 0;
+      const tokens = /`+|(?<![^\s([{"'“<])https?:\/\/[^\s<>"'`]+/gi;
+      return line.replace(tokens, (token, index) => {
+        if (token[0] === "`") {
+          if (!code || code === token.length) code = code ? 0 : token.length;
+          return token;
+        }
+        if (code || offset + index < start || token.length > 384) return token;
+        const href = token.replace(/[.,!;:?)\]}”]+$/, "");
+        if (offset + index + href.length > end) return token;
+        const ref = portableUrl(href);
+        return ref ? ref + token.slice(href.length) : token;
+      });
+    });
+  }
+
   function mediaType({ type, name }) {
     if (mediaTypes.has(type)) return type;
     if (type && type !== "application/octet-stream") return aliases.get(type);
@@ -164,7 +221,7 @@ const LockrFile = (() => {
     return reader(selected(catalog, link.id), root.files_optional, request, signal);
   }
 
-  return { parse, validAddress, open };
+  return { parse, validAddress, open, isPicture, portableText };
 })();
 
 if (typeof module !== "undefined") module.exports = LockrFile;

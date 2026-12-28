@@ -243,6 +243,49 @@ async function serveLockr(frame, name, type, bytes) {
   }, { address: lockrAddress, files });
 }
 
+test("pasted xID photos use the reader's port in both topics and comments", async t => {
+  const {page, frame, reply} = await forum(t, "Topic:42_alice.epix", 375);
+  const address = await frame.evaluate(() => EpixAvatar.profileAddress);
+  const path = "/" + address + "/data/users/alice.epix/avatar.png?sha512=" + "a".repeat(64);
+  const sender = "http://127.0.0.1:42230" + path;
+  const reader = "http://127.0.0.1:42231" + path;
+  const portable = "epix://" + path.slice(1);
+  const requested = [];
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  await page.route("http://127.0.0.1:*/**", route => {
+    requested.push(route.request().url());
+    return route.fulfill({contentType: "image/png", body: Buffer.from(png, "base64")});
+  });
+  await frame.evaluate(() => {
+    const cmd = Page.cmd.bind(Page);
+    window.reads = [];
+    Page.cmd = (name, params, callback) => {
+      if (name === "wrapperAvatarThumbnailVersion") return callback({version: 1, origin: "http://127.0.0.1:42231"});
+      if (name === "publicFileGet" || name === "corsPermission") {
+        reads.push({name, params});
+        return Promise.resolve(true);
+      }
+      return cmd(name, params, callback);
+    };
+  });
+  // Include a pre-conversion topic and a newer comment using the chain URL.
+  await reply("topic", [{...topic, body: "Photo: " + sender + "."}]);
+  await reply("comments", [{...comment, body: "![Cat](" + portable + ")\n\n`" + sender + "`"}]);
+  const images = frame.locator("img.lockr-picture");
+  assert.equal(await images.count(), 2);
+  for (const image of await images.all()) {
+    await image.scrollIntoViewIfNeeded();
+    await frame.waitForFunction(el => el.naturalWidth > 0, await image.elementHandle());
+    assert.equal(await image.getAttribute("src"), reader);
+  }
+  assert.equal(await frame.locator(".comments .lockr-picture").getAttribute("alt"), "Cat");
+  assert.equal(await frame.locator(".comments code").textContent(), sender);
+  assert.deepEqual(await frame.evaluate(() => reads), [
+    {name: "publicFileGet", params: {url: portable, prepare_only: true}}
+  ]);
+  assert.deepEqual([...new Set(requested)], [reader]);
+});
+
 test("a Lockr image waits for permission and only the selected comment fetches bytes", async t => {
   const { frame, wait, reply, publish } = await forum(t, "Topic:42_alice.epix", 375);
   const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";

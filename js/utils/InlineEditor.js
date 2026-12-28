@@ -127,6 +127,9 @@ class InlineEditor {
     if (!this.editor || this.saving) return false;
     var editor = this.editor;
     var content = editor.val();
+    if (this.elem.data("editable") === "body" && typeof LockrFile !== "undefined") {
+      content = LockrFile.portableText(content);
+    }
     this.saving = true;
     $(".editbar .save").addClass("loading");
     this.saveContent(this.elem, content, (content_html) => {

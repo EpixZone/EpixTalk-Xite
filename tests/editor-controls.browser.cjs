@@ -347,3 +347,82 @@ test("mobile admin navigation leaves the forum title readable and keeps Follow b
   await page.evaluate(() => { Moderation.isAdmin = () => false; Page.updateAdminLink(); });
   assert.equal(await page.locator(".admin-link").isVisible(), false);
 });
+
+async function lockrComposer(t) {
+  const page = await fixture(t);
+  for (const script of ["lib/easymde.min", "lib/epix-avatar", "utils/LockrFile", "utils/MarkdownEditor"]) {
+    await page.addScriptTag({ path: path.join(source, "js", script + ".js") });
+  }
+  await page.evaluate(() => {
+    const path = EpixAvatar.profileAddress + "/data/users/alice.epix/avatar.png?sha512=" + "b".repeat(64);
+    window.localPhoto = "http://127.0.0.1:42230/" + path;
+    window.portablePhoto = "epix://" + path;
+    window.pastePhoto = field => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", localPhoto);
+      field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    };
+  });
+  return page;
+}
+
+test("a Lockr paste replaces only the CodeMirror selection, respects code and undoes in one step", async t => {
+  const page = await lockrComposer(t);
+  const result = await page.evaluate(() => {
+    $(".comment-new").show();
+    MarkdownEditor.initCommentEditor();
+    const cm = MarkdownEditor.editors.comment.codemirror;
+    const original = localPhoto + "\nBefore ABC after";
+    cm.setValue(original);
+    cm.setSelection({ line: 1, ch: 7 }, { line: 1, ch: 10 });
+    cm.focus();
+    pastePhoto(cm.getInputField());
+    const pasted = cm.getValue();
+    const cursor = cm.getCursor().ch;
+    cm.undo();
+    const undone = cm.getValue();
+    cm.setValue("`ABC`");
+    cm.setSelection({ line: 0, ch: 1 }, { line: 0, ch: 4 });
+    pastePhoto(cm.getInputField());
+    return { original, pasted, cursor, undone, code: cm.getValue(), localPhoto, portablePhoto };
+  });
+  assert.equal(result.pasted, result.localPhoto + "\nBefore " + result.portablePhoto + " after");
+  assert.equal(result.cursor, 7 + result.portablePhoto.length);
+  assert.equal(result.undone, result.original);
+  assert.equal(result.code, "`" + result.localPhoto + "`");
+});
+
+test("topic, comment and inline saves normalize Lockr bodies and leave titles alone", async t => {
+  const page = await lockrComposer(t);
+  const result = await page.evaluate(() => {
+    const records = {};
+    User.requireXid = () => true;
+    User.createRecord = (collection, record) => { records[collection] = record; };
+    Time.timestamp = () => 1;
+    $("#topic_title, #topic_body, #comment_body").val(localPhoto);
+    TopicList.submitCreateTopic();
+    TopicShow.follow = { feeds: { "Comments in this topic": [null, { hasClass: () => true }] } };
+    TopicShow.submitComment();
+
+    const editor = $(".topic-full .body").data("editor");
+    editor.startEdit();
+    const field = editor.editor[0];
+    field.focus();
+    field.select();
+    pastePhoto(field);
+    const pasted = field.value;
+    editor.editor.val(localPhoto);
+    editor.saveEdit();
+    const title = $(".topic-full .title-link").data("editor");
+    title.startEdit();
+    title.editor.val(localPhoto);
+    title.saveEdit();
+    return { records, pasted, body: topic.body, title: topic.title, localPhoto, portablePhoto };
+  });
+  assert.equal(result.records.topics.title, result.localPhoto);
+  assert.equal(result.records.topics.body, result.portablePhoto);
+  assert.equal(result.records.comments.body, result.portablePhoto);
+  assert.equal(result.pasted, result.portablePhoto);
+  assert.equal(result.body, result.portablePhoto);
+  assert.equal(result.title, result.localPhoto);
+});

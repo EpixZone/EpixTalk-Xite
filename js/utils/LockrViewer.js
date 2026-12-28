@@ -9,7 +9,25 @@ window.LockrViewer = (() => {
     return node;
   }
 
+  // Only the signed xID photo slot is public by default. The avatar helper
+  // waits for visibility and asks this reader's node for the pinned revision.
+  function picture(href, caption) {
+    const image = element("img", "lockr-picture lockr-media");
+    const name = href.split("/").at(-2);
+    image.alt = caption && caption !== href ? caption : "Profile picture for " + name;
+    image.width = image.height = 256;
+    image.addEventListener("error", () => {
+      const retry = element("button", "image-retry", _("Image unavailable. Retry"));
+      retry.type = "button";
+      retry.addEventListener("click", () => retry.replaceWith(picture(href, caption)));
+      image.replaceWith(retry);
+    }, { once: true });
+    EpixAvatar.bind(image, href, 256);
+    return image;
+  }
+
   function card(href, caption) {
+    if (LockrFile.isPicture(href)) return picture(href, caption);
     const file = LockrFile.parse(href);
     if (!file) return null;
     const panel = element("span", "lockr-card");
@@ -78,14 +96,16 @@ window.LockrViewer = (() => {
   // surrounding punctuation untouched. Never rewrite attributes as HTML.
   function replaceLinks(node) {
     const text = node.data;
-    const pattern = /(?<![^\s([{"'“])epix:\/\/epix1[a-z0-9]{38,58}\/\?file=[a-f0-9]{32}(?=[.,!;:?)\]}"'”]*(?:\s|$))/g;
+    // Let the two canonical parsers decide which complete tokens are valid.
+    const pattern = /(?<![^\s([{"'“])epix:\/\/\S{1,384}(?=\s|$)/g;
     let start = 0;
     const pieces = [];
     for (const match of text.matchAll(pattern)) {
-      const panel = card(match[0]);
+      const href = match[0].replace(/[.,!;:?)\]}"'”]+$/, "");
+      const panel = card(href);
       if (!panel) continue;
       pieces.push(text.slice(start, match.index), panel);
-      start = match.index + match[0].length;
+      start = match.index + href.length;
     }
     if (pieces.length) node.replaceWith(...pieces, text.slice(start));
   }

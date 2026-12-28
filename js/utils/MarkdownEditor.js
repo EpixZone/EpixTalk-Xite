@@ -7,6 +7,12 @@ var MDE_CONFIG = {
   status: false,
   forceSync: true,
   tabSize: 2,
+  previewRender: function(text, preview) {
+    preview.innerHTML = Text.toMarked(text, { sanitize: true });
+    window.LockrViewer?.mount(preview);
+    // EasyMDE must keep the mounted elements and their event handlers.
+    return null;
+  },
   toolbar: [
     "bold", "italic", "strikethrough", "|",
     "heading", "quote", "code", "|",
@@ -61,11 +67,43 @@ $.fn.trigger = function(event) {
   return _origTrigger.apply(this, arguments);
 };
 
+// Parse in the surrounding Markdown so a paste into a code sample stays
+// literal. Only replace the selection, leaving earlier text and undo intact.
+function portablePaste(value, start, end, pasted) {
+  const suffix = value.slice(end);
+  const draft = value.slice(0, start) + pasted + suffix;
+  const converted = LockrFile.portableText(draft, start, start + pasted.length);
+  return converted.slice(start, converted.length - suffix.length);
+}
+
+function convertEditorPaste(cm, change) {
+  if (change.origin !== "paste") return;
+  const pasted = change.text.join("\n");
+  const converted = portablePaste(cm.getValue(), cm.indexFromPos(change.from), cm.indexFromPos(change.to), pasted);
+  if (converted !== pasted) change.update(change.from, change.to, converted.split("\n"));
+}
+
+// Inline body edits and the plain textarea fallback do not use CodeMirror.
+document.addEventListener("paste", event => {
+  const editor = event.target;
+  if (event.defaultPrevented || !editor.matches?.("#topic_body, #comment_body, textarea.editor.body")) return;
+  const pasted = event.clipboardData?.getData("text/plain");
+  if (!pasted || editor.readOnly || editor.disabled) return;
+  const converted = portablePaste(editor.value, editor.selectionStart, editor.selectionEnd, pasted);
+  if (converted === pasted) return;
+  event.preventDefault();
+  // Native insertion preserves browser undo in editable textareas.
+  if (editor === document.activeElement && document.execCommand?.("insertText", false, converted)) return;
+  editor.setRangeText(converted, editor.selectionStart, editor.selectionEnd, "end");
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
 // Create an EasyMDE instance for a textarea, hiding the old markdown-help
 // toggle since EasyMDE has its own built-in guide button.
 function createEditor(textarea, extraConfig) {
   var config = Object.assign({}, MDE_CONFIG, extraConfig || {}, { element: textarea });
   var mde = new EasyMDE(config);
+  mde.codemirror.on("beforeChange", convertEditorPaste);
 
   // Patch val() proxy
   patchVal(textarea, mde);

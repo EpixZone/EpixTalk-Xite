@@ -623,8 +623,8 @@ class TopicList {
     $(".title .title-link, a.image, .comment-num", elem).attr("href", "?Topic:" + topic_uri + "/" + title_hash);
     elem.data("topic_uri", topic_uri);
 
-    // Get links in body
-    var body = topic.body;
+    // Recognize older Lockr posts before classifying trailing web links.
+    var body = typeof LockrFile === "undefined" ? topic.body : LockrFile.portableText(topic.body);
     var url_match = body.match(/http[s]{0,1}:\/\/[^"', \r\n)$]+/);
     if (topic.type === "group") { // Group type topic
       $(elem).addClass("topic-group");
@@ -781,7 +781,7 @@ class TopicList {
     }
 
     var title = $(".topic-new #topic_title").val().trim();
-    var body = $(".topic-new #topic_body").val().trim();
+    var body = LockrFile.portableText($(".topic-new #topic_body").val().trim());
     if (!title) return $(".topic-new #topic_title").focus();
 
     $(".topic-new .button-submit").addClass("loading");

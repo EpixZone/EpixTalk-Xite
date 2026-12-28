@@ -15,8 +15,16 @@ Decentralized forum with xID identity on [EpixNet](https://epixnet.io).
 
 ## Share a file from Epix Lockr
 
+Paste a copied xID picture address into a topic or comment. Epix Talk
+converts the local address to an
+`epix://<address>/data/users/<name>.epix/avatar.png?sha512=<digest>`
+link. Each reader's node fetches the signed picture when it comes into
+view, even if the node uses a different port. A replacement picture
+requires a new link. The original link stays pinned to the old digest.
+
 In a Lockr, choose **Share** on a file. Paste its
-`epix://<address>/?file=<id>` link into a topic or comment. Markdown
+`epix://<address>/?file=<id>` link or the corresponding local Xite URL.
+Epix Talk saves both forms as the portable file link. Markdown
 links and image syntax also work. Code samples stay as text.
 
 Choose **Preview file** to request access. EpixNet manages the read
