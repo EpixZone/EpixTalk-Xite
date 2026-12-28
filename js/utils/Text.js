@@ -1,6 +1,10 @@
 (function() {
 class Renderer extends marked.Renderer {
   image(href, title, text) {
+    // Lockr links must stay inert until the reader requests a preview.
+    if (href.startsWith("epix://") && LockrFile.parse(href)) {
+      return `<a href="${href}">${text || href}</a>`;
+    }
     // Sanitize: only allow http/https/data URIs, block javascript: etc.
     if (!/^https?:\/\/|^data:image\//i.test(href)) {
       return `<code>![${text}](${href})</code>`;

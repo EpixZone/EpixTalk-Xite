@@ -209,3 +209,96 @@ test("moderation reports and pins update the current rows even when the topics d
   assert.equal(await rows.first().locator(".title-link").textContent(), "Fresh");
   assert.equal(await page.evaluate(() => queries.topics.length), 0);
 });
+
+const lockrAddress = "epix18c9p9yndy6yrnjweq98t7yv7629xvauesc08vg9uykh7eye4adzssg3m5n";
+const fileId = "f".repeat(32);
+const lockrLink = "epix://" + lockrAddress + "/?file=" + fileId;
+const chunkPath = "data/objects/" + fileId + "/0.bin";
+
+async function serveLockr(frame, name, type, bytes) {
+  const { createHash } = require("node:crypto");
+  const info = data => ({ size: data.length, sha512: createHash("sha512").update(data).digest("hex").slice(0, 64) });
+  const file = { id: fileId, name, type, size: bytes.length };
+  const catalog = JSON.stringify({ version: 1, files: [file] });
+  const manifest = JSON.stringify({
+    address: lockrAddress, files: { "data/catalog.json": info(Buffer.from(catalog)) }, files_optional: { [chunkPath]: info(bytes) }
+  });
+  const files = { "content.json": manifest, "data/catalog.json": catalog, [chunkPath]: bytes.toString("base64") };
+  await frame.evaluate(({ address, files }) => {
+    const original = Page.cmd.bind(Page);
+    window.requests = [];
+    window.grant = false;
+    Page.cmd = (command, params, callback) => {
+      if (command === "corsPermission") {
+        requests.push(command);
+        return Promise.resolve(window.grant && params[0] === address ? "ok" : "denied");
+      }
+      if (params?.inner_path?.startsWith("cors-")) {
+        requests.push(command + " " + params.inner_path);
+        const file = params.inner_path.slice(("cors-" + address + "/").length);
+        return Promise.resolve(command === "fileNeed" ? "ok" : files[file]);
+      }
+      return original(command, params, callback);
+    };
+  }, { address: lockrAddress, files });
+}
+
+test("a Lockr image waits for permission and only the selected comment fetches bytes", async t => {
+  const { frame, wait, reply, publish } = await forum(t, "Topic:42_alice.epix", 375);
+  const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  await serveLockr(frame, "one.png", "image/png", Buffer.from(image, "base64"));
+  const link = lockrLink;
+
+  const post = { ...topic, body: "See " + link + ".\n\n`" + link + "`\n\n" + link + "&extra=bad" };
+  await reply("topic", [post]);
+  const response = { ...comment, body: "![Photo](" + link + ")\n\n[Another view](" + link + ")" };
+  await reply("comments", [response]);
+  assert.equal(await frame.locator(".topic-full .lockr-card").count(), 1);
+  const cards = frame.locator(".comments .lockr-card");
+  assert.equal(await cards.count(), 2);
+  const photo = cards.first();
+  assert.equal(await photo.locator(".lockr-title").textContent(), "Photo");
+  assert.equal(await photo.locator(".lockr-link").getAttribute("href"), "/" + lockrAddress + "/?file=" + fileId);
+  assert.deepEqual(await frame.evaluate(() => requests), []);
+  const button = photo.locator(".lockr-toggle");
+  await button.click();
+  await photo.getByText(/not granted/).waitFor();
+  assert.deepEqual(await frame.evaluate(() => requests), ["corsPermission"]);
+  await frame.evaluate(() => { window.grant = true; });
+  await button.click();
+  await frame.waitForFunction(() => document.querySelector(".lockr-card img")?.naturalWidth === 1);
+  assert.equal(await frame.locator(".lockr-card img").count(), 1);
+  const reads = await frame.evaluate(() => requests);
+  assert.equal(reads.length, 7);
+  assert.equal(reads.at(-1), "fileGet cors-" + lockrAddress + "/" + chunkPath);
+
+  const src = await photo.locator("img").getAttribute("src");
+  await publish("comments.json");
+  await wait("comments");
+  await reply("comments", [response]);
+  assert.equal(await photo.locator("img").getAttribute("src"), src);
+  assert.deepEqual(await frame.evaluate(() => requests), reads);
+  await button.click();
+  assert.equal(await frame.locator(".lockr-card img").count(), 0);
+});
+
+test("a public PDF renders only after approval with the local PDF worker", async t => {
+  const { frame, reply } = await forum(t, "Topic:42_alice.epix", 750);
+  const sample = await browser.newPage();
+  await sample.setContent("<h1>Preview</h1><p style='break-before: page'>Second page</p>");
+  const pdf = await sample.pdf();
+  await sample.close();
+  await serveLockr(frame, "guide.pdf", "application/pdf", pdf);
+  await reply("topic", [{ ...topic, body: lockrLink }]);
+  await reply("comments", []);
+  assert.equal(await frame.evaluate(() => "pdfjsLib" in window), false);
+  await frame.evaluate(() => { window.grant = true; });
+  const card = frame.locator(".topic-full .lockr-card");
+  await card.locator(".lockr-toggle").click();
+  await card.getByRole("img", { name: "Page 1 of 2" }).waitFor();
+  await card.getByRole("button", { name: "Next page" }).click();
+  await card.getByRole("img", { name: "Page 2 of 2" }).waitFor();
+  await card.locator(".lockr-toggle").click();
+  assert.equal(await card.locator("canvas").count(), 0);
+  assert.equal(await frame.evaluate(() => requests.filter(name => name.endsWith(".bin")).length), 2);
+});

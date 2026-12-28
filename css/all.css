@@ -1214,3 +1214,25 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
 .admin-branding-status { min-height: 1.5em; }
 .head .logo { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .head .logo img { object-fit: contain; flex-shrink: 0; }
+
+/* A public Lockr file is loaded only after the reader requests a preview. */
+.lockr-card {
+  display: grid; gap: 8px; max-width: 640px; margin: 12px 0; padding: 14px;
+  border-radius: 12px; border: 1px solid var(--epix-border);
+  background: var(--epix-surface-2); color: var(--epix-text); text-align: left;
+  grid-template-columns: minmax(0, 1fr); white-space: normal; overflow-wrap: anywhere
+}
+.lockr-title { font-weight: 600; unicode-bidi: isolate }
+.lockr-title::before { font-family: FontAwesome; content: "\f023"; color: var(--epix-link); margin-right: 8px }
+.lockr-address { font-size: 12px; font-family: monospace; line-height: 1.5 }
+.lockr-actions, .lockr-viewer .pdf-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px }
+.lockr-link, .lockr-viewer .pdf-controls, .lockr-status { font-size: 13px; line-height: 1.5 }
+.lockr-status { color: var(--epix-text-mid) }
+.lockr-status:empty, .lockr-viewer:empty { display: none }
+.lockr-viewer video, .lockr-viewer img, .lockr-viewer audio {
+  display: block; margin: auto; max-width: 100%; max-height: 65vh; object-fit: contain
+}
+.lockr-viewer video, .lockr-viewer audio, .lockr-viewer canvas { width: 100% }
+.lockr-viewer .pdf-controls { justify-content: center; margin-bottom: 10px }
+.lockr-viewer button { padding: 6px 10px; color: inherit; background: var(--epix-surface); border: 1px solid var(--epix-border); border-radius: 6px }
+.lockr-viewer button:disabled { opacity: .5 }

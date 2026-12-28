@@ -651,22 +651,21 @@ class TopicList {
     var render_key = type + "|" + topic_list_mode + "|" + body;
     if (elem.data("rendered_body_key") !== render_key) {
       elem.data("rendered_body_key", render_key);
-      if (type === "show") {
-        $(".body:not(.editor)", elem).html(Text.toMarked(body, {}));
-      } else {
+      if (type !== "show") {
         // Remove any previous mode class
         elem[0].className = elem[0].className.replace(/\b\w+-mode\b/g, "").trim();
         elem.addClass(topic_list_mode + "-mode");
-
-        if (topic_list_mode === "tiny" || topic_list_mode === "brief") {
-          $(".body:not(.editor)", elem).text("");
-        } else if (topic_list_mode === "full") {
-          $(".body:not(.editor)", elem).html(Text.toMarked(body, {}));
-        } else {
-          // normal: single truncated line
-          var preview = body.replace(/[\n\r]+/g, " ").trim();
-          $(".body:not(.editor)", elem).html(Text.toMarkedInline(preview, {"sanitize": true}));
-        }
+      }
+      const target = $(".body:not(.editor)", elem);
+      if (type === "show" || topic_list_mode === "full") {
+        target.html(Text.toMarked(body, { sanitize: true }));
+        window.LockrViewer?.mount(target[0]);
+      } else if (topic_list_mode === "tiny" || topic_list_mode === "brief") {
+        target.text("");
+      } else {
+        // normal: single truncated line
+        var preview = body.replace(/[\n\r]+/g, " ").trim();
+        target.html(Text.toMarkedInline(preview, { sanitize: true }));
       }
     }
 

@@ -406,7 +406,9 @@ class TopicShow {
     // Gecko) and breaks scroll anchoring.
     if (elem.data("rendered_body") !== comment.body) {
       elem.data("rendered_body", comment.body);
-      $(".body:not(.editor)", elem).html(Text.toMarked(comment.body, {}));
+      const body = $(".body:not(.editor)", elem);
+      body.html(Text.toMarked(comment.body, { sanitize: true }));
+      window.LockrViewer?.mount(body[0]);
     }
     $(".user_name", elem).text(display_name).css({"color": Text.toColor(user_name || "anonymous")}).attr("title", comment.user_address);
     $(".user_name", elem).css("cursor", "pointer").off("click").on("click", function() {

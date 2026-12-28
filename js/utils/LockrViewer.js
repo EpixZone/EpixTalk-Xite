@@ -1,0 +1,118 @@
+window.LockrViewer = (() => {
+  "use strict";
+  let current;
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function card(href, caption) {
+    const file = LockrFile.parse(href);
+    if (!file) return null;
+    const panel = element("span", "lockr-card");
+    const title = element("strong", "lockr-title", caption && caption !== href ? caption : "Epix Lockr file");
+    const address = element("span", "lockr-address", file.address);
+    const button = element("button", "button button-small lockr-toggle", "Preview file");
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    const link = element("a", "lockr-link", "Open in Lockr");
+    link.href = "/" + file.address + "/?file=" + file.id;
+    link.target = "_top";
+    const actions = element("span", "lockr-actions");
+    actions.append(button, link);
+    const status = element("output", "lockr-status");
+    const viewer = element("span", "lockr-viewer");
+    panel.append(title, address, actions, status, viewer);
+    const view = { panel, title, button, status, viewer, href, caption: title.textContent };
+    reset(view);
+    button.addEventListener("click", () => toggle(view));
+    return panel;
+  }
+
+  function reset(view) {
+    view.viewer.replaceChildren();
+    view.button.setAttribute("aria-expanded", "false");
+    view.button.textContent = "Preview file";
+    view.title.textContent = view.caption;
+    view.status.textContent = "EpixNet may ask to grant Epix Talk read access to this Lockr. Only this file will be previewed.";
+  }
+
+  function close() {
+    if (!current) return;
+    const { view, controller } = current;
+    current = null;
+    controller.abort();
+    reset(view);
+  }
+
+  async function toggle(view) {
+    const wasOpen = current?.view === view;
+    close();
+    if (wasOpen || !view.panel.isConnected) return;
+    const controller = new AbortController();
+    current = { view, controller };
+    view.button.setAttribute("aria-expanded", "true");
+    view.button.textContent = "Close preview";
+    view.status.textContent = "Checking access…";
+    function fail(error) {
+      if (controller.signal.aborted) return;
+      close();
+      view.status.textContent = error instanceof Error && !(error instanceof SyntaxError)
+        ? error.message : "Could not load this file. Check your connection or open it in Lockr.";
+    }
+    try {
+      const file = await LockrFile.open(view.href, Page.cmd.bind(Page), controller.signal);
+      controller.signal.throwIfAborted();
+      view.title.textContent = file.name;
+      view.status.textContent = "Opening preview…";
+      await LockrStream.open(file, view.viewer, view.status, fail);
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  // Match whole pasted links only. Leave code samples, query strings and
+  // surrounding punctuation untouched. Never rewrite attributes as HTML.
+  function replaceLinks(node) {
+    const text = node.data;
+    const pattern = /(?<![^\s([{"'“])epix:\/\/epix1[a-z0-9]{38,58}\/\?file=[a-f0-9]{32}(?=[.,!;:?)\]}"'”]*(?:\s|$))/g;
+    let start = 0;
+    const pieces = [];
+    for (const match of text.matchAll(pattern)) {
+      const panel = card(match[0]);
+      if (!panel) continue;
+      pieces.push(text.slice(start, match.index), panel);
+      start = match.index + match[0].length;
+    }
+    if (pieces.length) node.replaceWith(...pieces, text.slice(start));
+  }
+
+  function mount(body) {
+    if (!body) return;
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.data.includes("epix://") && !node.parentElement.closest("a, pre, code, .lockr-card")) nodes.push(node);
+    }
+    nodes.forEach(replaceLinks);
+    for (const link of body.querySelectorAll('a[href^="epix://"]')) {
+      if (link.closest("pre, code")) continue;
+      const panel = card(link.getAttribute("href"), link.textContent);
+      if (panel) link.replaceWith(panel);
+    }
+  }
+
+  // Topic sync may remove or replace a post while a grant or read is pending.
+  new MutationObserver(() => {
+    if (current && !current.view.panel.isConnected) close();
+  }).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("pagehide", close);
+  function closeIn(body) {
+    if (current && body.contains(current.view.panel)) close();
+  }
+  return { mount, closeIn };
+})();

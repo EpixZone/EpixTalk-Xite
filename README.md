@@ -13,6 +13,31 @@ Decentralized forum with xID identity on [EpixNet](https://epixnet.io).
 - Newsfeed subscriptions
 - 10 language translations
 
+## Share a file from Epix Lockr
+
+In a Lockr, choose **Share** on a file. Paste its
+`epix://<address>/?file=<id>` link into a topic or comment. Markdown
+links and image syntax also work. Code samples stay as text.
+
+Choose **Preview file** to request access. EpixNet manages the read
+permission for that whole Lockr. Opening the discussion makes no request
+to the linked Lockr. After approval the viewer reads the signed manifest,
+the catalog and only the selected public file's chunks. Close the preview
+to stop new reads. Choose **Open in Lockr** to unlock encrypted files or
+open other formats. Epix Talk never asks for a Lockr key.
+
+Images, audio and video use the browser's supported formats. Isolated
+EpixNet tabs stream ranges through a local service worker. Without one,
+the viewer can buffer up to 16 MiB in memory. PDFs render page by page
+with a local PDF.js worker and range reads. HTML and SVG stay out of
+the viewer.
+
+Include `lockr-worker.js` and `js/lib/lockr/` when signing a release.
+The worker, PDF viewer and PDF.js 6.5.438 bundles come from
+[Epix Lockr](https://github.com/EpixZone/EpixLockr-Xite/tree/22896f067284696d2cb24b965dd330dcc81dd37f).
+The Mozilla Foundation's PDF.js bundles are covered by the
+[Apache 2.0 license](js/lib/lockr/vendor/pdf-LICENSE.txt).
+
 ## Structure
 
 ```
