@@ -445,13 +445,20 @@ test("audio diagnostics respect grants, preserve playback and stop polling on cl
   await frame.waitForFunction(() => document.querySelector(".ep-stage audio")?.duration === 4);
   await player.evaluate(el => { window.originalPlayer = el; });
   const play = shell.locator("button.ep-play");
+  const mark = play.locator('svg.ep-mark[aria-hidden="true"]');
+  assert.equal(await play.getAttribute("aria-label"), "Play");
+  const playSymbol = await mark.locator("path").last().getAttribute("d");
   await play.press("Enter");
   // Audio can start between slider updates. Home only fires a change
   // once the thumb has actually moved off zero.
   await frame.waitForFunction(() => !originalPlayer.paused && originalPlayer.currentTime > 0 &&
     document.querySelector("input.ep-seek").valueAsNumber > 0);
+  assert.equal(await play.getAttribute("aria-label"), "Pause");
+  assert.notEqual(await mark.locator("path").last().getAttribute("d"), playSymbol);
   await play.press("Space");
   await frame.waitForFunction(() => originalPlayer.paused);
+  await shell.getByRole("button", { name: "Play", exact: true }).waitFor();
+  assert.equal(await mark.locator("path").last().getAttribute("d"), playSymbol);
   const seek = shell.locator("input.ep-seek");
   await seek.press("Home");
   await frame.waitForFunction(() => originalPlayer.currentTime === 0);
@@ -595,45 +602,27 @@ test("an approved PDF reopens from the local copy after refreshing EpixTalk", as
   }
 });
 
-test("file sharing changes only on request and keeps the selected file playable", async t => {
+test("audio previews leave peer sharing to the dashboard", async t => {
   const { frame, reply } = await forum(t, "Topic:42_alice.epix", 375);
   await serveLockr(frame, "sample.wav", "audio/wav", silentWav());
   await frame.evaluate(() => {
     window.grant = true;
-    window.changes = [];
+    window.sharingCalls = [];
     const original = Page.cmd.bind(Page);
-    const state = { serving: true, sharing: true, mixed: false };
     Page.cmd = (name, params, callback) => {
-      if (name === "fileSharing") return Promise.resolve({ ...state });
-      if (name !== "fileSetSharing") return original(name, params, callback);
-      changes.push(params);
-      if (changes.length === 1) return Promise.resolve({ ...state, declined: true });
-      state.sharing = params.sharing;
-      return Promise.resolve({ ...state });
+      if (name === "fileSharing" || name === "fileSetSharing") sharingCalls.push(name);
+      return original(name, params, callback);
     };
   });
   await reply("topic", [{ ...topic, body: lockrLink }]);
   await reply("comments", []);
   const card = frame.locator(".topic-full .lockr-card");
   const preview = card.locator(".lockr-toggle");
-  await preview.click();
-  const sharing = card.locator(".ep-sharing");
-  const change = sharing.locator("button");
-  await sharing.getByText("Sharing on").waitFor();
-  assert.deepEqual(await frame.evaluate(() => changes), []);
-  await change.click();
-  assert.equal(await change.textContent(), "Don’t share");
-  await change.click();
-  await sharing.getByText("Sharing off").waitFor();
-  assert.equal(await change.textContent(), "Share");
-  await frame.waitForFunction(() => document.querySelector(".ep-stage audio")?.duration === 4);
-  await preview.click();
-  assert.equal(await sharing.count(), 0);
-  await preview.click();
-  await sharing.getByText("Sharing off").waitFor();
-  await change.click();
-  await sharing.getByText("Sharing on").waitFor();
-  const inner_paths = ["cors-" + lockrAddress + "/" + chunkPath];
-  assert.deepEqual(await frame.evaluate(() => changes),
-    [false, false, true].map(sharing => ({ inner_paths, sharing })));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await preview.click();
+    await frame.waitForFunction(() => document.querySelector(".ep-stage audio")?.duration === 4);
+    assert.equal(await card.locator(".lockr-actions button").count(), 1);
+    await preview.click();
+  }
+  assert.deepEqual(await frame.evaluate(() => sharingCalls), []);
 });

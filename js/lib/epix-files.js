@@ -29,7 +29,7 @@ SOFTWARE.
 
   // A Lockr file is a sequence of signed 1 MiB objects. A normal signed asset
   // has one path, for which EpixNet may expose a finer-grained EDX chunk map.
-  const MiB$2 = 1024 * 1024;
+  const MiB$1 = 1024 * 1024;
   const validMap = /^[hpdq.]{1,300}$/;
 
   function playbackOffset(player, size) {
@@ -39,8 +39,8 @@ SOFTWARE.
 
   function localObjects(entries, size) {
     const files = new Map(entries?.filter(e => e?.is_dir === false).map(e => [e.name, e.size]));
-    return Array.from({length: Math.ceil(size / MiB$2)}, (_, i) =>
-      files.get(i + ".bin") === Math.min(MiB$2, size - i * MiB$2) ? "h" : ".");
+    return Array.from({length: Math.ceil(size / MiB$1)}, (_, i) =>
+      files.get(i + ".bin") === Math.min(MiB$1, size - i * MiB$1) ? "h" : ".");
   }
 
   function reportedMap(stats) {
@@ -68,7 +68,7 @@ SOFTWARE.
     // as they arrive, including a range that straddles an object boundary.
     queue(start, end) {
       if (!this.objects) return;
-      for (let i = Math.floor(start / MiB$2); i * MiB$2 < end; i++) {
+      for (let i = Math.floor(start / MiB$1); i * MiB$1 < end; i++) {
         this.pending.set(i, (this.pending.get(i) || 0) + 1);
       }
       this.changed();
@@ -89,7 +89,7 @@ SOFTWARE.
       this.delivered += end - start;
       this.reads++;
       if (this.objects) {
-        for (let i = Math.floor(start / MiB$2); i * MiB$2 < end; i++) {
+        for (let i = Math.floor(start / MiB$1); i * MiB$1 < end; i++) {
           const left = this.pending.get(i) - 1;
           if (left > 0) this.pending.set(i, left);
           else this.pending.delete(i);
@@ -104,9 +104,9 @@ SOFTWARE.
 
     target(offset) {
       if (!this.objects) return {index: 0, path: this.path, offset};
-      const index = this.loading ?? Math.floor(offset / MiB$2);
-      const length = Math.min(MiB$2, this.size - index * MiB$2);
-      return {index, path: this.path + index + ".bin", offset: Math.max(0, Math.min(length - 1, offset - index * MiB$2))};
+      const index = this.loading ?? Math.floor(offset / MiB$1);
+      const length = Math.min(MiB$1, this.size - index * MiB$1);
+      return {index, path: this.path + index + ".bin", offset: Math.max(0, Math.min(length - 1, offset - index * MiB$1))};
     }
 
     // Query only the active path. Stats are optional, untrusted diagnostics.
@@ -145,8 +145,8 @@ SOFTWARE.
       let ahead = 0;
       const map = this.held.map((state, i) => {
         if (state === "h") {
-          const start = i * MiB$2;
-          const end = Math.min(start + MiB$2, this.size);
+          const start = i * MiB$1;
+          const end = Math.min(start + MiB$1, this.size);
           have += end - start;
           if (start <= offset + ahead && end > offset) ahead = end - offset;
           return state;
@@ -160,7 +160,7 @@ SOFTWARE.
 
   // The reader accepts signed public slots and digest-pinned Xite assets.
   // Lockr v1 files use verified ranges from a catalog and numbered objects.
-  const MiB$1 = 1024 * 1024;
+  const MiB = 1024 * 1024;
   const catalogPath = "data/catalog.json";
   const fileId = /^[a-f0-9]{32}$/;
   const extensions = new Map(Object.entries({
@@ -225,7 +225,7 @@ SOFTWARE.
       "This file is encrypted. Open it in Lockr to unlock it.");
     check(typeof entry.name === "string" && entry.name.length > 0 && entry.name.length <= 255 &&
       !/[\\/\p{Cc}\p{Cf}]/u.test(entry.name));
-    check(Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 256 * MiB$1);
+    check(Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 256 * MiB);
     const object = entry.object ?? id;
     check(typeof object === "string" && fileId.test(object));
     const type = mediaType(entry);
@@ -239,8 +239,8 @@ SOFTWARE.
     const entries = await request("dirList", { inner_path: prefix.slice(0, -1), stats: true }).catch(() => null);
     const held = localObjects(Array.isArray(entries) ? entries : [], size);
     return held.map((state, i) => {
-      const info = declaration(declarations?.[prefix + i + ".bin"], MiB$1);
-      check(info.size === Math.min(MiB$1, size - i * MiB$1));
+      const info = declaration(declarations?.[prefix + i + ".bin"], MiB);
+      check(info.size === Math.min(MiB, size - i * MiB));
       if (localOnly) check(state === "h", "File is not fully downloaded.");
       return state;
     });
@@ -271,8 +271,8 @@ SOFTWARE.
       signal.throwIfAborted();
       if (!cache.has(index)) {
         const path = prefix + index + ".bin";
-        const info = declaration(declarations?.[path], MiB$1);
-        check(info.size === Math.min(MiB$1, size - index * MiB$1));
+        const info = declaration(declarations?.[path], MiB);
+        check(info.size === Math.min(MiB, size - index * MiB));
         transfer?.begin(index);
         const data = await verified(request, path, info, true, localOnly);
         transfer?.verified(index);
@@ -288,18 +288,18 @@ SOFTWARE.
     let pending = Promise.resolve();
     function read(start, end) {
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
-          start < 0 || start >= end || end > size || end - start > MiB$1) {
+          start < 0 || start >= end || end > size || end - start > MiB) {
         return Promise.reject(new Error("Invalid byte range."));
       }
       transfer?.queue(start, end);
       const result = pending.then(async () => {
-        const index = Math.floor(start / MiB$1);
+        const index = Math.floor(start / MiB);
         const first = await chunk(index);
-        const split = (index + 1) * MiB$1;
+        const split = (index + 1) * MiB;
         const second = end > split ? await chunk(index + 1) : null;
         signal.throwIfAborted();
         const bytes = new Uint8Array(end - start);
-        bytes.set(first.subarray(start % MiB$1, end - index * MiB$1));
+        bytes.set(first.subarray(start % MiB, end - index * MiB));
         if (second) bytes.set(second.subarray(0, end - split), split - start);
         transfer?.served(start, end);
         return bytes;
@@ -400,12 +400,12 @@ SOFTWARE.
   }
 
   async function openManifest(link, request, signal, localOnly, onMedia) {
-    const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB$1 });
-    check(typeof raw === "string" && raw.length <= 32 * MiB$1, "Cannot reach the source Xite. Try again.");
+    const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
+    check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
     const root = JSON.parse(raw);
     check(root?.address === link.address);
     if (link.path) {
-      const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB$1);
+      const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB);
       check(info.sha512 === link.sha512, "The shared revision is unavailable.");
       const transfer = monitor(onMedia, mediaType({name: link.filename}), {
         size: info.size, path: link.path, request, signal
@@ -415,74 +415,9 @@ SOFTWARE.
       signal.throwIfAborted();
       return buffered(link.filename, bytes, signal, transfer);
     }
-    const info = declaration(root.files?.[catalogPath], 8 * MiB$1);
+    const info = declaration(root.files?.[catalogPath], 8 * MiB);
     const catalog = await verified(request, catalogPath, info, false, localOnly);
     return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly, onMedia);
-  }
-
-  const MiB = 1024 * 1024;
-
-  // Only address the selected revision's files. A playback grant cannot
-  // silently change sharing. The node owns confirmation and persistence.
-  function sharingPaths(link, file) {
-    const prefix = "cors-" + link.address + "/";
-    if (link.directory) return [prefix + "data/users/" + link.directory + "/" + link.filename];
-    if (link.path) return [prefix + link.path];
-    return Array.from({length: Math.ceil(file.size / MiB)}, (_, i) =>
-      prefix + "data/objects/" + file.object + "/" + i + ".bin");
-  }
-
-  function label(state) {
-    if (state.mixed) return "Partly shared";
-    if (!state.sharing) return "Sharing off";
-    return state.serving ? "Sharing on" : "Sharing paused";
-  }
-
-  function valid(state) {
-    return typeof state?.sharing === "boolean" && typeof state.serving === "boolean" && typeof state.mixed === "boolean";
-  }
-
-  async function addSharing(panel, frame, link, file) {
-    const inner_paths = sharingPaths(link, file);
-    const {signal} = file;
-    let state;
-    try {
-      state = await frame.cmd("fileSharing", {inner_paths});
-    } catch {
-      return; // Older nodes have no per-file control.
-    }
-    if (signal.aborted || !valid(state)) return;
-    const group = document.createElement("span");
-    group.className = "ep-sharing";
-    const status = document.createElement("span");
-    status.setAttribute("role", "status");
-    const button = document.createElement("button");
-    button.type = "button";
-    group.append(status, button);
-    function render() {
-      status.textContent = label(state);
-      group.classList.toggle("enabled", state.serving && state.sharing);
-      button.textContent = state.sharing || state.mixed ? "Don’t share" : "Share";
-      button.title = "Change peer sharing for this file on your node";
-    }
-    button.addEventListener("click", async event => {
-      event.stopPropagation();
-      if (button.disabled || signal.aborted) return;
-      button.disabled = true;
-      try {
-        const result = await frame.cmd("fileSetSharing", {inner_paths, sharing: !(state.sharing || state.mixed)});
-        if (!valid(result)) throw new Error("Unavailable");
-        state = result;
-        render();
-      } catch {
-        status.textContent = "Could not change sharing";
-      } finally {
-        button.disabled = false;
-      }
-    }, {signal});
-    render();
-    panel.querySelector(".lockr-actions").append(group);
-    signal.addEventListener("abort", () => group.remove(), {once: true});
   }
 
   // Walk back once, even for long runs of punctuation after a URL.
@@ -497,8 +432,6 @@ SOFTWARE.
   // for the arrowhead, including its stroke and rounded ends.
   const ten = "M8 12L9.75 10.75V16.75 M12.5 12.5a1.75 1.75 0 0 1 3.5 0V15a1.75 1.75 0 0 1-3.5 0Z";
   const icons = {
-    play: "M7 4 20 12 7 20Z",
-    pause: "M6 5H10V19H6ZM14 5H18V19H14Z",
     back: "M13.5 1.5L10 4.5 13.5 7.5 M10 4.5H12A9 9 0 1 1 4.21 9 " + ten,
     forward: "M10.5 1.5L14 4.5 10.5 7.5 M14 4.5H12A9 9 0 1 0 19.79 9 " + ten,
     sound: "M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 5Q26 12 19 19",
@@ -514,21 +447,48 @@ SOFTWARE.
     return node;
   }
 
+  const svgNamespace = "http://www.w3.org/2000/svg";
+
+  function shape(d, fill) {
+    const path = document.createElementNS(svgNamespace, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", fill);
+    return path;
+  }
+
+  // Epix's four facets frame a high-contrast transport symbol. Keep them
+  // inside the control so playback never needs an external image request.
+  function playbackMark(svg, playing) {
+    svg.setAttribute("viewBox", "0 0 72 72");
+    svg.classList.add("ep-mark");
+    const symbol = playing
+      ? "M25 25Q25 23 27 23H31Q33 23 33 25V47Q33 49 31 49H27Q25 49 25 47ZM39 25Q39 23 41 23H45Q47 23 47 25V47Q47 49 45 49H41Q39 49 39 47Z"
+      : "M26 24Q26 20.5 29.5 22.5L50 34Q53.5 36 50 38L29.5 49.5Q26 51.5 26 48Z";
+    svg.append(
+      shape("M16.5 16.5H55.5V55.5H16.5Z", "#060c16"),
+      shape("M17 17L31 3Q36 -2 41 3L55 17Z", "#726bef"),
+      shape("M55 17L69 31Q74 36 69 41L55 55Z", "#a463ed"),
+      shape("M55 55L41 69Q36 74 31 69L17 55Z", "#69e9f5"),
+      shape("M17 55L3 41Q-2 36 3 31L17 17Z", "#31bdc6"),
+      shape(symbol, "#fff")
+    );
+  }
+
   function setIcon(button, name, label) {
     if (button.title === label) return;
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
+    const svg = document.createElementNS(svgNamespace, "svg");
     svg.setAttribute("aria-hidden", "true");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", icons[name]);
-    const solid = name === "play" || name === "pause";
-    path.setAttribute("fill", solid ? "currentColor" : "none");
-    path.setAttribute("stroke", solid ? "none" : "currentColor");
-    path.setAttribute("stroke-width", name === "back" || name === "forward" ? "1.55" : "1.9");
-    path.setAttribute("stroke-linecap", "round");
-    path.setAttribute("stroke-linejoin", "round");
-    svg.append(path);
+    if (name === "play" || name === "pause") {
+      playbackMark(svg, name === "pause");
+    } else {
+      svg.setAttribute("viewBox", "0 0 24 24");
+      const path = shape(icons[name], "none");
+      path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", name === "back" || name === "forward" ? "1.55" : "1.9");
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+      svg.append(path);
+    }
     button.title = label;
     button.setAttribute("aria-label", label);
     button.replaceChildren(svg);
@@ -1431,7 +1391,6 @@ SOFTWARE.
         signal.throwIfAborted();
         expand(view);
         view.title.textContent = file.name;
-        void addSharing(view.panel, getFrame(), files.parse(view.href), file);
         view.status.textContent = "Opening preview…";
         await showFile(file, view.viewer, view.status, fail, {
           pdfViewer, validAddress: links.validAddress, frame: getFrame(), media: player

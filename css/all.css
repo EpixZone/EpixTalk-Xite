@@ -1274,19 +1274,39 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
   background: transparent; box-shadow: none
 }
 .epix-playback .ep-controls button:hover:enabled { background: #ffffff1a }
-.epix-playback .ep-controls button.ep-play { width: 38px; height: 38px; color: #0d2030; background: var(--ep-accent,#53dece) }
-.epix-playback .ep-controls button.ep-play:hover { background: #9ef2e7 }
+.epix-playback .ep-controls button.ep-play,
+.epix-playback .ep-controls button.ep-play:hover:enabled {
+  width: 44px; height: 44px; background: transparent
+}
 .epix-playback .ep-controls button:disabled { cursor: default; opacity: .48 }
 .epix-playback .ep-stage button.ep-badge {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
-  width: 58px; height: 58px; color: #fff; background: #071624d4;
-  border: 2px solid var(--ep-accent,#53dece); box-shadow: 0 4px 18px #0004
+  width: clamp(56px,16%,80px); height: auto; aspect-ratio: 1; background: #070e1de6; border: 1px solid #d5f4ff40;
+  box-shadow: 0 4px 20px #0005; transition: border-color .18s, box-shadow .18s
 }
-.epix-playback .ep-stage button.ep-badge:hover { color: #0d2030; background: var(--ep-accent,#53dece) }
+.epix-playback .ep-stage button.ep-badge:is(:hover,:focus-visible) {
+  border-color: #a5f4fa99; box-shadow: -5px 3px 22px #31bdc64d, 5px -3px 22px #984be447, 0 4px 20px #0006
+}
 .epix-playback .ep-controls button[hidden], .epix-playback .ep-stage button.ep-badge[hidden] { display: none }
 .epix-playback .ep-controls button svg, .epix-playback .ep-stage .ep-badge svg { display: block; width: 21px; height: 21px; pointer-events: none }
 .epix-playback .ep-controls .ep-transport button:is(.ep-back,.ep-forward) svg { width: 26px; height: 26px }
-.epix-playback .ep-stage .ep-badge svg { width: 30px; height: 30px }
+.epix-playback .ep-controls .ep-play svg.ep-mark { width: 38px; height: 38px }
+.epix-playback .ep-stage .ep-badge svg.ep-mark { width: 72%; height: 72% }
+.epix-playback svg.ep-mark {
+  overflow: visible; transform-origin: center; transition: transform .2s ease, filter .2s ease
+}
+.epix-playback button:is(:hover,:focus-visible) .ep-mark {
+  filter: brightness(1.14) drop-shadow(0 0 6px #55cadd5c)
+}
+@media (prefers-reduced-motion: no-preference) {
+  .epix-playback .ep-mark path { transition: transform .2s cubic-bezier(.2,.85,.32,1.25) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark { transform: scale(1.06) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(2) { transform: translateY(-2.5px) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(3) { transform: translateX(2.5px) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(4) { transform: translateY(2.5px) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(5) { transform: translateX(-2.5px) }
+  .epix-playback button:enabled:active .ep-mark { transform: scale(.94); transition-duration: .08s }
+}
 .epix-playback .ep-tools select.ep-speed {
   color-scheme: dark; padding: 0 4px; margin: 0 4px; width: 66px; height: 32px; min-width: 0;
   color: #f2f7fb; font: 600 13px/1.2 system-ui,sans-serif; border: none;
@@ -1339,7 +1359,7 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
   display: block; background: #192633; padding: 10px 15px 13px; border-top: 1px solid #324050;
   container-type: inline-size; color: #ebf2f8; flex: none
 }
-.ep-transfer-heading, .ep-footer, .ep-metric, .ep-sharing {
+.ep-transfer-heading, .ep-footer, .ep-metric {
   display: flex; align-items: center; justify-content: space-between; gap: 8px
 }
 .ep-transfer-heading { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 6px }
@@ -1392,10 +1412,6 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
 .ep-peer { padding: 3px 0 }
 .ep-footer { margin-top: 12px; border-top: 1px solid #394857; padding-top: 9px }
 .ep-scope { color: #acbed2; font-size: 11px }
-.ep-sharing { margin-left: auto; font: 500 12px/1.4 system-ui,sans-serif; flex-wrap: wrap }
-.ep-sharing > span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: #8592a3 }
-.ep-sharing.enabled > span::before { background: #11ae89 }
-.ep-sharing button { background: transparent; color: inherit; font: inherit; padding: 5px 9px; border: 1px solid var(--epix-border,currentColor); border-radius: 6px; cursor: pointer }
 @container (max-width: 490px) {
   .ep-transfer .ep-metrics { grid-template-columns: minmax(0,1fr) }
 }
