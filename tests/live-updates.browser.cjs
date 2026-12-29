@@ -446,7 +446,10 @@ test("audio diagnostics respect grants, preserve playback and stop polling on cl
   await player.evaluate(el => { window.originalPlayer = el; });
   const play = shell.locator("button.ep-play");
   await play.press("Enter");
-  await frame.waitForFunction(() => !originalPlayer.paused && originalPlayer.currentTime > 0);
+  // Audio can start between slider updates. Home only fires a change
+  // once the thumb has actually moved off zero.
+  await frame.waitForFunction(() => !originalPlayer.paused && originalPlayer.currentTime > 0 &&
+    document.querySelector("input.ep-seek").valueAsNumber > 0);
   await play.press("Space");
   await frame.waitForFunction(() => originalPlayer.paused);
   const seek = shell.locator("input.ep-seek");
