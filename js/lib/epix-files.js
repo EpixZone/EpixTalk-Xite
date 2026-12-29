@@ -307,7 +307,13 @@ SOFTWARE.
       pending = result.catch(() => {});
       return result;
     }
-    return { ...details, read, signal };
+    // Bind a close request to the catalog revision that supplied these
+    // chunks. The node skips chunks which are not present locally.
+    const downloads = Array.from({length: Math.ceil(size / MiB)}, (_, i) => {
+      const path = prefix + i + ".bin";
+      return {path, sha512: declaration(declarations?.[path], MiB).sha512};
+    });
+    return { ...details, read, signal, downloads };
   }
   // Only ordinary, relative paths in the signed root are eligible. User
   // directories must go through publicFileGet and its separate slot policy.
@@ -344,13 +350,13 @@ SOFTWARE.
     check(bytes.length > 0 && bytes.length <= maximum, "Invalid signed file size.");
     const path = "data/users/" + link.directory + "/" + link.filename;
     const transfer = monitor(onMedia, mediaType({name: link.filename}), {size: bytes.length, path, request, signal});
-    return buffered(link.filename, bytes, signal, transfer);
+    return buffered(link.filename, bytes, signal, transfer, [{path, sha512: link.sha512}]);
   }
 
-  function buffered(name, bytes, signal, transfer) {
+  function buffered(name, bytes, signal, transfer, downloads) {
     transfer?.verified(0);
     return {
-      name, type: mediaType({name}), size: bytes.length, signal,
+      name, type: mediaType({name}), size: bytes.length, signal, downloads,
       async read(start, end) {
         signal.throwIfAborted();
         check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
@@ -413,7 +419,8 @@ SOFTWARE.
       transfer?.begin(0);
       const bytes = await verified(request, link.path, info, true, localOnly);
       signal.throwIfAborted();
-      return buffered(link.filename, bytes, signal, transfer);
+      const downloads = root.files?.[link.path] ? [] : [{path: link.path, sha512: info.sha512}];
+      return buffered(link.filename, bytes, signal, transfer, downloads);
     }
     const info = declaration(root.files?.[catalogPath], 8 * MiB);
     const catalog = await verified(request, catalogPath, info, false, localOnly);
@@ -1236,17 +1243,89 @@ SOFTWARE.
     return node;
   }
 
+  function control(name, label) {
+    const node = element("button", name);
+    node.type = "button";
+    node.setAttribute("aria-label", label);
+    node.title = label;
+    return node;
+  }
+
+  // Keep the source selectable, including in clients where the clipboard
+  // is unavailable. The disclosure uses ordinary tab order for its link.
+  function sourceDetails(file, href, frame) {
+    const options = element("span", "lockr-options");
+    const more = control("lockr-more", "File details");
+    const menu = element("span", "lockr-menu");
+    menu.tabIndex = -1;
+    const name = element("strong", "lockr-filename", file.filename);
+    const address = element("span", "lockr-address", file.address);
+    menu.append(name, address);
+    const target = file.filename ? "epix://" + file.address + "/" : href;
+    const local = frame.localUrl?.(target);
+    if (local) {
+      const link = element("a", "lockr-link", file.filename ? "Open source Xite" : "Open in Lockr");
+      link.href = local;
+      link.target = "_top";
+      menu.append(link);
+    }
+    options.append(more, menu);
+    function show(open) {
+      menu.hidden = !open;
+      more.setAttribute("aria-expanded", String(open));
+    }
+    show(false);
+    more.addEventListener("click", event => {
+      event.stopPropagation();
+      more.focus({preventScroll: true});
+      show(menu.hidden);
+    });
+    options.addEventListener("focusout", event => {
+      if (!options.contains(event.relatedTarget)) show(false);
+    });
+    options.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || menu.hidden) return;
+      event.stopPropagation();
+      show(false);
+      more.focus({preventScroll: true});
+    });
+    return {options, name, hide: () => show(false)};
+  }
+
   function reset(view) {
     view.viewer.replaceChildren();
+    view.source.hide();
+    view.downloads = null;
     view.button.setAttribute("aria-expanded", "false");
-    view.button.textContent = "Preview file";
-    view.title.textContent = view.caption;
-    view.status.textContent = "EpixNet may ask for permission to read this " + view.source + ". Only this file will be previewed.";
+    view.button.setAttribute("aria-label", "Preview file");
+    view.button.title = "Preview file";
+    view.button.textContent = "Preview";
+    view.status.textContent = "";
   }
 
   function expand(view) {
+    const action = view.downloads?.length ? "Close preview and remove local download" : "Close preview";
     view.button.setAttribute("aria-expanded", "true");
-    view.button.textContent = "Close preview";
+    view.button.setAttribute("aria-label", action);
+    view.button.title = action;
+    view.button.textContent = "";
+  }
+
+  // The node owns confirmation and checks the signed revision again. Never
+  // use authoring commands or fall back to deleting an unverified path.
+  async function removeDownload(view, frame, downloads) {
+    view.button.disabled = true;
+    try {
+      const files = downloads.map(({path, sha512}) => ({
+        inner_path: "cors-" + view.address + "/" + path, sha512
+      }));
+      const result = await frame.cmd("fileRemoveLocal", {files});
+      if (!Number.isSafeInteger(result?.removed) || result.removed < 0) throw new Error("Unavailable");
+    } catch {
+      view.status.textContent = "Preview closed. EpixNet could not remove the local download.";
+    } finally {
+      view.button.disabled = false;
+    }
   }
 
   // Every client owns its preview and abort controller. Creating one never
@@ -1303,24 +1382,19 @@ SOFTWARE.
       const file = files.parse(href);
       if (!file) return null;
       const panel = element("span", "lockr-card");
-      const fallback = file.filename || "Epix Lockr file";
-      const title = element("strong", "lockr-title", caption && caption !== href ? caption : fallback);
-      const address = element("span", "lockr-address", file.address);
-      const button = element("button", "button button-small lockr-toggle", "Preview file");
-      button.type = "button";
-      button.setAttribute("aria-expanded", "false");
-      const link = element("a", "lockr-link", file.filename ? "Open source Xite" : "Open in Lockr");
-      const target = file.filename ? "epix://" + file.address + "/" : href;
-      const local = getFrame().localUrl?.(target);
-      link.target = "_top";
-      if (local) link.href = local;
+      const custom = caption?.trim() && files.portableText(caption) !== href;
+      const label = custom ? caption : file.filename || "Epix Lockr file";
+      const title = element("strong", "lockr-title", label);
+      const source = sourceDetails(file, href, getFrame());
+      const header = element("span", "lockr-header");
       const actions = element("span", "lockr-actions");
-      actions.append(button);
-      if (local) actions.append(link);
+      const button = control("button button-small lockr-toggle", "Preview file");
+      actions.append(source.options, button);
+      header.append(title, actions);
       const status = element("output", "lockr-status");
       const viewer = element("span", "lockr-viewer");
-      panel.append(title, address, actions, status, viewer);
-      const view = { panel, title, button, status, viewer, href, source: file.filename ? "Xite" : "Lockr", caption: title.textContent };
+      panel.append(header, status, viewer);
+      const view = {panel, title, button, status, viewer, href, source, custom, address: file.address};
       reset(view);
       button.addEventListener("click", () => toggle(view));
       if (!manualPictures) watch(view);
@@ -1357,9 +1431,17 @@ SOFTWARE.
 
     function toggle(view) {
       unwatch(view);
+      if (!view.panel.isConnected || view.button.disabled) return;
       const expanded = view.button.getAttribute("aria-expanded") === "true";
+      const downloads = view.downloads;
       stop(view);
-      if (expanded || !view.panel.isConnected) return;
+      view.source.hide();
+      // Only the explicit close button requests removal. Navigation, errors,
+      // switching previews and DOM cleanup just release the active reader.
+      if (expanded) {
+        if (downloads?.length) void removeDownload(view, getFrame(), downloads);
+        return;
+      }
       if (manual) stop(manual);
       manual = view;
       void open(view, false);
@@ -1389,8 +1471,10 @@ SOFTWARE.
           player = mountPlayback(view.viewer, type, transfer);
         });
         signal.throwIfAborted();
+        view.downloads = file.downloads;
         expand(view);
-        view.title.textContent = file.name;
+        if (!view.custom) view.title.textContent = file.name;
+        view.source.name.textContent = file.name;
         view.status.textContent = "Opening preview…";
         await showFile(file, view.viewer, view.status, fail, {
           pdfViewer, validAddress: links.validAddress, frame: getFrame(), media: player

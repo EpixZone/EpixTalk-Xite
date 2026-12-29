@@ -232,8 +232,13 @@ async function serveLockr(frame, name, type, bytes, complete = true) {
     const original = Page.cmd.bind(Page);
     window.requests = [];
     window.fetches = [];
+    window.removals = [];
     window.grant = false;
     Page.cmd = (command, params, callback) => {
+      if (command === "fileRemoveLocal") {
+        removals.push(params.files);
+        return Promise.resolve({removed: 0, declined: true});
+      }
       if (command === "corsPermission") {
         requests.push(command);
         return Promise.resolve(window.grant && params[0] === address ? "ok" : "denied");
@@ -371,6 +376,15 @@ test("a Lockr image waits for permission and only the selected comment fetches b
   assert.equal(await photo.locator(".lockr-link").getAttribute("href"), "http://forum.test/" + lockrAddress + "/?file=" + fileId);
   assert.deepEqual(await frame.evaluate(() => requests), []);
   const button = photo.locator(".lockr-toggle");
+  const more = photo.getByRole("button", {name: "File details"});
+  const menu = photo.locator(".lockr-menu");
+  assert.equal(await menu.isVisible(), false);
+  await more.click();
+  assert.equal(await menu.locator(".lockr-address").textContent(), lockrAddress);
+  await menu.locator("a").focus();
+  await menu.locator("a").press("Escape");
+  assert.equal(await menu.isVisible(), false);
+  assert.equal(await more.evaluate(el => el === document.activeElement), true);
   await button.click();
   await photo.getByText(/not granted/).waitFor();
   assert.deepEqual(await frame.evaluate(() => requests), ["corsPermission"]);
@@ -382,13 +396,29 @@ test("a Lockr image waits for permission and only the selected comment fetches b
   assert.equal(reads.length, 7);
   assert.equal(reads.at(-1), "fileGet cors-" + lockrAddress + "/" + chunkPath);
 
+  assert.equal(await photo.locator(".lockr-title").textContent(), "Photo");
+  assert.equal(await button.getAttribute("aria-label"), "Close preview and remove local download");
+  await more.click();
+  assert.equal(await menu.locator(".lockr-filename").innerText(), "one.png");
+  await photo.locator(".lockr-title").click();
+  assert.equal(await menu.isVisible(), false);
   const src = await photo.locator("img").getAttribute("src");
   await publish("comments.json");
   await wait("comments");
   await reply("comments", [response]);
   assert.equal(await photo.locator("img").getAttribute("src"), src);
   assert.deepEqual(await frame.evaluate(() => requests), reads);
+  assert.deepEqual(await frame.evaluate(() => removals), []);
   await button.click();
+  const sha512 = require("node:crypto").createHash("sha512").update(Buffer.from(image, "base64")).digest("hex").slice(0, 64);
+  const expected = [[{inner_path: "cors-" + lockrAddress + "/" + chunkPath, sha512}]];
+  assert.deepEqual(await frame.evaluate(() => removals), expected);
+  assert.equal(await photo.locator(".lockr-title").textContent(), "Photo");
+  assert.equal(await button.innerText(), "Preview");
+  await button.click();
+  await photo.locator("img").waitFor();
+  await frame.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  assert.deepEqual(await frame.evaluate(() => removals), expected);
   assert.equal(await frame.locator(".lockr-card img").count(), 0);
 });
 
@@ -621,7 +651,7 @@ test("audio previews leave peer sharing to the dashboard", async t => {
   for (let attempt = 0; attempt < 2; attempt++) {
     await preview.click();
     await frame.waitForFunction(() => document.querySelector(".ep-stage audio")?.duration === 4);
-    assert.equal(await card.locator(".lockr-actions button").count(), 1);
+    assert.equal(await card.locator(".lockr-actions button").count(), 2);
     await preview.click();
   }
   assert.deepEqual(await frame.evaluate(() => sharingCalls), []);
