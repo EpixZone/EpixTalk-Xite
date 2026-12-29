@@ -1337,7 +1337,7 @@ SOFTWARE.
 
   // Keep the source selectable, including in clients where the clipboard
   // is unavailable. The disclosure uses ordinary tab order for its link.
-  function sourceDetails(file, href, frame) {
+  function sourceDetails(file, frame) {
     const options = element("span", "lockr-options");
     const more = control("lockr-more", "File details");
     const menu = element("span", "lockr-menu");
@@ -1345,10 +1345,12 @@ SOFTWARE.
     const name = element("strong", "lockr-filename", file.filename);
     const address = element("span", "lockr-address", file.address);
     menu.append(name, address);
-    const target = file.filename ? "epix://" + file.address + "/" : href;
+    // Only a Lockr share carries a catalog ID. A signed Xite path or user
+    // slot belongs to its own source and cannot identify a Lockr entry.
+    const target = "epix://" + file.address + "/" + (file.id ? "?file=" + file.id : "");
     const local = frame.localUrl?.(target);
     if (local) {
-      const link = element("a", "lockr-link", file.filename ? "Open source Xite" : "Open in Lockr");
+      const link = element("a", "lockr-link", file.id ? "Open source lockr" : "Open source Xite");
       link.href = local;
       link.target = "_top";
       menu.append(link);
@@ -1376,8 +1378,8 @@ SOFTWARE.
     return {options, name, hide: () => show(false)};
   }
 
-  function describe(view, file) {
-    view.kind = fileKind(file);
+  function describe(view, file, filenameHint) {
+    view.kind = file.id && !file.name && filenameHint ? fileKind({name: filenameHint}) : fileKind(file);
     view.type.replaceChildren(fileIcon(view.kind));
     const name = file.name || file.filename;
     if (name) {
@@ -1474,7 +1476,7 @@ SOFTWARE.
       return image;
     }
 
-    function card(href, caption, manualPictures) {
+    function card(href, caption, manualPictures, filenameHint) {
       if (files.isPicture(href)) return picture(href, caption, manualPictures);
       const file = files.parse(href);
       if (!file) return null;
@@ -1482,7 +1484,7 @@ SOFTWARE.
       const custom = caption?.trim() && files.portableText(caption) !== href;
       const label = custom ? caption : file.filename || "Epix Lockr file";
       const title = element("strong", "lockr-title", label);
-      const source = sourceDetails(file, href, getFrame());
+      const source = sourceDetails(file, getFrame());
       const header = element("span", "lockr-header");
       const actions = element("span", "lockr-actions");
       const type = element("span", "lockr-type");
@@ -1495,10 +1497,12 @@ SOFTWARE.
       const viewer = element("span", "lockr-viewer");
       panel.append(header, status, viewer);
       const view = {panel, type, title, button, status, viewer, href, source, custom, address: file.address};
-      describe(view, file);
+      // A Markdown link title can suggest the initial icon and action. The
+      // signed catalog still decides what a click can display or download.
+      describe(view, file, filenameHint);
       reset(view);
       button.addEventListener("click", () => toggle(view));
-      if (!manualPictures && view.kind !== "archive") watch(view);
+      if (!manualPictures && (file.id || view.kind !== "archive")) watch(view);
       return panel;
     }
 
@@ -1624,7 +1628,7 @@ SOFTWARE.
       nodes.forEach(node => replaceLinks(node, manualPictures));
       for (const link of body.querySelectorAll("a[href]")) {
         if (link.closest("pre, code, [contenteditable], .lockr-card")) continue;
-        const panel = card(files.portableText(link.getAttribute("href")), link.textContent, manualPictures);
+        const panel = card(files.portableText(link.getAttribute("href")), link.textContent, manualPictures, link.getAttribute("title"));
         if (panel) link.replaceWith(panel);
       }
     }

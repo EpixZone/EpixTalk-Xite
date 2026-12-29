@@ -31,7 +31,7 @@ Choose **Show** to request access. EpixNet manages the read
 permission for that whole Lockr. Opening the discussion does not contact
 remote peers for the linked file. After approval the viewer reads the signed manifest,
 the catalog and only the selected public file's chunks. Close the preview
-to stop new reads. Choose **Open in Lockr** to unlock encrypted files or
+to stop new reads. Choose **Open source lockr** to unlock encrypted files or
 open other formats. Epix Talk never asks for a Lockr key.
 
 Images, audio and video use the browser's supported formats. Isolated
@@ -47,16 +47,19 @@ behind **Show**. Reopening never downloads missing content or asks
 for access. Only the configured xID photo slot can load without a grant.
 See `js/utils/SharedFiles.js` for the integration.
 
-The icon identifies the file type. Choose **Show** for images, audio, video
-and PDFs. **Download** saves a ZIP through the browser. A Lockr link with
-only a file ID uses a generic icon until the signed catalog identifies the
-file. If it is a ZIP, choose **Download** to start the transfer. Archives
-never download automatically.
+Choose **Show** for images, audio, video and PDFs. **Download** saves a ZIP
+through the browser. For a Lockr ID, a filename in the Markdown link title
+can suggest an icon before access is granted. The signed catalog determines
+the file type. Opening the page never saves an archive.
 
-Preview cards keep the caption above the file. Use **…** for the filename,
-source address and link. **×** closes the preview. For optional downloads,
-EpixNet asks before removing the local copy. Dismiss the prompt to keep it.
-Leaving the page keeps your downloads.
+Choose **…** then **Open source lockr** to open that file in the owner's
+Lockr. A personal Lockr is an independent clone of the template. Only the
+owner sees file management controls. For ordinary signed paths and user
+slots, **Open source Xite** opens the publishing Xite.
+
+**×** closes the preview. For optional downloads, EpixNet asks before
+removing the local copy. Dismiss the prompt to keep it. Leaving the page
+keeps your downloads.
 
 Select the signal bars on an audio or video player to see downloaded
 chunks, buffering, speed and peer details.

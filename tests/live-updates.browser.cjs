@@ -367,6 +367,9 @@ test("signed file cards show the format and center the right action on desktop a
   await reply("comments", []);
   const cards = frame.locator(".topic-full .lockr-card");
   assert.equal(await cards.count(), types.length);
+  const source = cards.first().locator(".lockr-link");
+  assert.equal(await source.textContent(), "Open source Xite");
+  assert.equal(await source.getAttribute("href"), "http://forum.test/" + lockrAddress + "/");
   for (const width of [1200, 375]) {
     await page.setViewportSize({width, height: 800});
     for (const [i, [ext, label]] of types.entries()) {
@@ -379,6 +382,29 @@ test("signed file cards show the format and center the right action on desktop a
       assert.ok(Math.abs(center(await button.boundingBox()) - center(await card.boundingBox())) < 2);
     }
   }
+});
+
+test("a Lockr link opens the exact source file and a title cannot trigger an archive download", async t => {
+  const {frame, reply} = await forum(t, "Topic:42_alice.epix", 375);
+  await serveLockr(frame, "real.zip", "application/zip", Buffer.alloc(22));
+  await frame.evaluate(() => { window.grant = true; });
+  const other = "b".repeat(32);
+  const body = '[Orbit image](' + lockrLink + ' "orbit.png")\n\n[Archive](epix://' + lockrAddress + '/?file=' + other + ' "orbit.zip")';
+  await reply("topic", [{...topic, body}]);
+  await reply("comments", []);
+  const cards = frame.locator(".topic-full .lockr-card");
+  const image = cards.first();
+  const zip = cards.nth(1);
+  assert.equal(await image.locator(".lockr-type svg").getAttribute("aria-label"), "Image");
+  assert.equal(await zip.locator(".lockr-toggle").innerText(), "Download");
+  await zip.locator(".lockr-more").click();
+  const link = zip.getByRole("link", {name: "Open source lockr"});
+  assert.equal(await link.getAttribute("href"), "http://forum.test/" + lockrAddress + "/?file=" + other);
+  assert.deepEqual(await frame.evaluate(() => requests), []);
+  await image.getByRole("button", {name: "Show", exact: true}).click();
+  await image.getByRole("button", {name: "Download", exact: true}).waitFor();
+  assert.equal(await image.locator(".lockr-title").innerText(), "Orbit image");
+  assert.deepEqual(await frame.evaluate(() => fetches), ["content.json", "data/catalog.json"]);
 });
 
 test("a Lockr ZIP waits for an explicit Download after resolving an opaque link", async t => {
@@ -420,7 +446,10 @@ test("a Lockr image waits for permission and only the selected comment fetches b
   assert.equal(await cards.count(), 2);
   const photo = cards.first();
   assert.equal(await photo.locator(".lockr-title").textContent(), "Photo");
-  assert.equal(await photo.locator(".lockr-link").getAttribute("href"), "http://forum.test/" + lockrAddress + "/?file=" + fileId);
+  const source = photo.locator(".lockr-link");
+  assert.equal(await source.textContent(), "Open source lockr");
+  assert.equal(await source.getAttribute("href"), "http://forum.test/" + lockrAddress + "/?file=" + fileId);
+  assert.equal(await source.getAttribute("target"), "_top");
   assert.deepEqual(await frame.evaluate(() => requests), []);
   const button = photo.locator(".lockr-toggle");
   const more = photo.getByRole("button", {name: "File details"});
