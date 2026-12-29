@@ -392,6 +392,104 @@ test("a Lockr image waits for permission and only the selected comment fetches b
   assert.equal(await frame.locator(".lockr-card img").count(), 0);
 });
 
+// Four seconds of mono 16-bit PCM silence, long enough to seek in Chromium.
+function silentWav() {
+  const samples = 8000 * 4;
+  const bytes = Buffer.alloc(44 + samples * 2);
+  bytes.write("RIFF", 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24);
+  bytes.writeUInt32LE(16000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(bytes.length - 44, 40);
+  return bytes;
+}
+
+test("audio diagnostics respect grants, preserve playback and stop polling on close", async t => {
+  const { page, frame, reply } = await forum(t, "Topic:42_alice.epix", 375);
+  await page.clock.install();
+  const audio = silentWav();
+  await serveLockr(frame, "sample.wav", "audio/wav", audio);
+  await frame.evaluate(size => {
+    const original = Page.cmd.bind(Page);
+    window.statsReads = [];
+    Page.cmd = (command, params, callback) => {
+      if (command !== "fileTransferStats") return original(command, params, callback);
+      statsReads.push(params);
+      return Promise.resolve({
+        size, have: size, have_ahead: size - params.offset, requests: 7, rate_in: 8192,
+        chunks: { groups: 4, cells: 4, map: "hhhh" }, peers_known: 3,
+        peers: [{ peer: "192.0.2.15:26552", transport: "tcp", rate: 8192, requests: 7, bytes: size, last_ms: 41 }]
+      });
+    };
+  }, audio.length);
+  await reply("topic", [{ ...topic, body: lockrLink }]);
+  await reply("comments", []);
+  const card = frame.locator(".topic-full .lockr-card");
+  const preview = card.locator(".lockr-toggle");
+  await preview.click();
+  await card.getByText(/not granted/).waitFor();
+  assert.deepEqual(await frame.evaluate(() => statsReads), []);
+  await frame.evaluate(() => { window.grant = true; });
+  await preview.click();
+
+  const shell = card.locator(".epix-playback");
+  const player = shell.locator(".ep-stage audio");
+  await player.waitFor({ state: "attached" });
+  await frame.waitForFunction(() => document.querySelector(".ep-stage audio")?.duration === 4);
+  await player.evaluate(el => { window.originalPlayer = el; });
+  const play = shell.locator("button.ep-play");
+  await play.press("Enter");
+  await frame.waitForFunction(() => !originalPlayer.paused && originalPlayer.currentTime > 0);
+  await play.press("Space");
+  await frame.waitForFunction(() => originalPlayer.paused);
+  const seek = shell.locator("input.ep-seek");
+  await seek.press("Home");
+  await frame.waitForFunction(() => originalPlayer.currentTime === 0);
+  await seek.press("ArrowRight");
+  await frame.waitForFunction(() => originalPlayer.currentTime > 0);
+  await player.evaluate(el => { el.currentTime = 2; });
+
+  const strip = shell.locator('.ep-chunks[role="img"]');
+  await strip.waitFor();
+  const toggle = shell.locator("button.ep-transfer-toggle");
+  const details = shell.locator(".ep-transfer-panel");
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await toggle.click();
+  await details.waitFor();
+  await frame.waitForFunction(() => statsReads.length > 0);
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  assert.match(await details.innerText(), /peer/i);
+  assert.doesNotMatch(await shell.innerHTML(), /192\.0\.2\.15/);
+  assert.ok(await shell.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
+  }), "the expanded transfer panel fits the mobile card");
+  await toggle.click();
+  await details.waitFor({ state: "hidden" });
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  assert.ok(await strip.isVisible());
+  assert.ok(await player.evaluate(el => el === originalPlayer && el.currentTime === 2 && el.paused));
+  await toggle.click();
+  await details.waitFor();
+  await preview.click();
+  await shell.waitFor({ state: "detached" });
+  const reads = await frame.evaluate(() => statsReads);
+  for (const { inner_path, offset } of reads) {
+    assert.equal(inner_path, "cors-" + lockrAddress + "/" + chunkPath);
+    assert.ok(Number.isInteger(offset) && offset >= 0 && offset < audio.length);
+  }
+  assert.equal(await frame.evaluate(() => requests.filter(name => name === "corsPermission").length), 2);
+  await page.clock.fastForward(5000);
+  assert.deepEqual(await frame.evaluate(() => statsReads), reads);
+});
+
 async function servePdfViewer(frame, viewer, installed = false) {
   await frame.evaluate(({scripts, address, installed}) => {
     const original = Page.cmd.bind(Page);
@@ -489,4 +587,47 @@ test("an approved PDF reopens from the local copy after refreshing EpixTalk", as
     if (state.granted === false) assert.deepEqual(await frame.evaluate(() => requests), []);
     await assertLocalOnly();
   }
+});
+
+test("file sharing changes only on request and keeps the selected file playable", async t => {
+  const { frame, reply } = await forum(t, "Topic:42_alice.epix", 375);
+  await serveLockr(frame, "sample.wav", "audio/wav", silentWav());
+  await frame.evaluate(() => {
+    window.grant = true;
+    window.changes = [];
+    const original = Page.cmd.bind(Page);
+    const state = { serving: true, sharing: true, mixed: false };
+    Page.cmd = (name, params, callback) => {
+      if (name === "fileSharing") return Promise.resolve({ ...state });
+      if (name !== "fileSetSharing") return original(name, params, callback);
+      changes.push(params);
+      if (changes.length === 1) return Promise.resolve({ ...state, declined: true });
+      state.sharing = params.sharing;
+      return Promise.resolve({ ...state });
+    };
+  });
+  await reply("topic", [{ ...topic, body: lockrLink }]);
+  await reply("comments", []);
+  const card = frame.locator(".topic-full .lockr-card");
+  const preview = card.locator(".lockr-toggle");
+  await preview.click();
+  const sharing = card.locator(".ep-sharing");
+  const change = sharing.locator("button");
+  await sharing.getByText("Sharing on").waitFor();
+  assert.deepEqual(await frame.evaluate(() => changes), []);
+  await change.click();
+  assert.equal(await change.textContent(), "Don’t share");
+  await change.click();
+  await sharing.getByText("Sharing off").waitFor();
+  assert.equal(await change.textContent(), "Share");
+  await frame.waitForFunction(() => document.querySelector(".ep-stage audio")?.duration === 4);
+  await preview.click();
+  assert.equal(await sharing.count(), 0);
+  await preview.click();
+  await sharing.getByText("Sharing off").waitFor();
+  await change.click();
+  await sharing.getByText("Sharing on").waitFor();
+  const inner_paths = ["cors-" + lockrAddress + "/" + chunkPath];
+  assert.deepEqual(await frame.evaluate(() => changes),
+    [false, false, true].map(sharing => ({ inner_paths, sharing })));
 });

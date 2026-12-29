@@ -1,12 +1,164 @@
+/*! Playback adapted from DeFlix EpixPlayer.
+MIT License
+
+Copyright (c) 2025 EpixNet Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
 (function (global, factory) {
   typeof exports === 'object' && typeof module !== 'undefined' ? factory(exports) :
   typeof define === 'function' && define.amd ? define(['exports'], factory) :
   (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory(global.EpixFiles = {}));
 })(this, (function (exports) { 'use strict';
 
+  // A Lockr file is a sequence of signed 1 MiB objects. A normal signed asset
+  // has one path, for which EpixNet may expose a finer-grained EDX chunk map.
+  const MiB$2 = 1024 * 1024;
+  const validMap = /^[hpdq.]{1,300}$/;
+
+  function playbackOffset(player, size) {
+    const fraction = player.currentTime / player.duration;
+    return Number.isFinite(fraction) ? Math.max(0, Math.min(size - 1, Math.floor(size * fraction))) : 0;
+  }
+
+  function localObjects(entries, size) {
+    const files = new Map(entries?.filter(e => e?.is_dir === false).map(e => [e.name, e.size]));
+    return Array.from({length: Math.ceil(size / MiB$2)}, (_, i) =>
+      files.get(i + ".bin") === Math.min(MiB$2, size - i * MiB$2) ? "h" : ".");
+  }
+
+  function reportedMap(stats) {
+    const map = stats?.chunks?.map;
+    return typeof map === "string" && validMap.test(map) ? map : "";
+  }
+
+  class MediaTransfer {
+    constructor({size, path, objects, request, signal}) {
+      this.size = size;
+      this.path = path;
+      this.objects = objects;
+      this.request = request;
+      this.signal = signal;
+      this.pending = new Map();
+      this.held = objects || ["."];
+      this.started = performance.now();
+      this.delivered = 0;
+      this.reads = 0;
+      this.changed = () => {};
+    }
+
+    // The reader serializes actual object reads. Track pending ranges as soon
+    // as they arrive, including a range that straddles an object boundary.
+    queue(start, end) {
+      if (!this.objects) return;
+      for (let i = Math.floor(start / MiB$2); i * MiB$2 < end; i++) {
+        this.pending.set(i, (this.pending.get(i) || 0) + 1);
+      }
+      this.changed();
+    }
+
+    begin(index) {
+      this.loading = index;
+      this.changed();
+    }
+
+    verified(index) {
+      this.held[index] = "h";
+      this.loading = undefined;
+      this.changed();
+    }
+
+    served(start, end) {
+      this.delivered += end - start;
+      this.reads++;
+      if (this.objects) {
+        for (let i = Math.floor(start / MiB$2); i * MiB$2 < end; i++) {
+          const left = this.pending.get(i) - 1;
+          if (left > 0) this.pending.set(i, left);
+          else this.pending.delete(i);
+        }
+      }
+      this.changed();
+    }
+
+    get complete() {
+      return this.held.every(value => value === "h");
+    }
+
+    target(offset) {
+      if (!this.objects) return {index: 0, path: this.path, offset};
+      const index = this.loading ?? Math.floor(offset / MiB$2);
+      const length = Math.min(MiB$2, this.size - index * MiB$2);
+      return {index, path: this.path + index + ".bin", offset: Math.max(0, Math.min(length - 1, offset - index * MiB$2))};
+    }
+
+    // Query only the active path. Stats are optional, untrusted diagnostics.
+    // A response for a previous seek cannot replace the current object's data.
+    async sample(offset) {
+      if (this.signal.aborted || this.sampling) return;
+      const target = this.target(offset());
+      this.sampling = true;
+      try {
+        const result = await this.request("fileTransferStats", {inner_path: target.path, offset: target.offset});
+        if (!this.signal.aborted && target.index === this.target(offset()).index) {
+          this.sampledIndex = target.index;
+          this.stats = result && typeof result === "object" ? result : null;
+        }
+      } catch {
+        this.stats = null;
+      } finally {
+        this.sampling = false;
+      }
+    }
+
+    snapshot(offset) {
+      const index = this.target(offset).index;
+      const stats = this.sampledIndex === index ? this.stats : null;
+      const common = {stats, index, size: this.size, complete: this.complete};
+      if (!this.objects) {
+        const raw = reportedMap(stats);
+        const map = this.complete ? "h".repeat(raw.length || 1) : raw || (this.loading === 0 ? "d" : ".");
+        const have = this.complete ? this.size : Math.min(this.size, Math.max(0, Number(stats?.have) || 0));
+        const total = stats?.chunks?.groups;
+        const groups = raw && Number.isSafeInteger(total) && total >= map.length ? total : null;
+        return {...common, map, have, groups, ahead: this.complete ? this.size - offset : stats?.have_ahead};
+      }
+      let have = 0;
+      let ahead = 0;
+      const map = this.held.map((state, i) => {
+        if (state === "h") {
+          const start = i * MiB$2;
+          const end = Math.min(start + MiB$2, this.size);
+          have += end - start;
+          if (start <= offset + ahead && end > offset) ahead = end - offset;
+          return state;
+        }
+        if (i === this.loading) return "d";
+        return this.pending.has(i) ? "q" : ".";
+      }).join("");
+      return {...common, map, have, ahead, groups: map.length};
+    }
+  }
+
   // The reader accepts signed public slots and digest-pinned Xite assets.
   // Lockr v1 files use verified ranges from a catalog and numbered objects.
-  const MiB = 1024 * 1024;
+  const MiB$1 = 1024 * 1024;
   const catalogPath = "data/catalog.json";
   const fileId = /^[a-f0-9]{32}$/;
   const extensions = new Map(Object.entries({
@@ -71,7 +223,7 @@
       "This file is encrypted. Open it in Lockr to unlock it.");
     check(typeof entry.name === "string" && entry.name.length > 0 && entry.name.length <= 255 &&
       !/[\\/\p{Cc}\p{Cf}]/u.test(entry.name));
-    check(Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 256 * MiB);
+    check(Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 256 * MiB$1);
     const object = entry.object ?? id;
     check(typeof object === "string" && fileId.test(object));
     const type = mediaType(entry);
@@ -81,21 +233,35 @@
 
   // Check the selected object's directory once. The signed snapshot still
   // governs every range, and a later eviction must never start a download.
-  async function checkChunks(request, prefix, size, declarations) {
-    const entries = await request("dirList", { inner_path: prefix.slice(0, -1), stats: true });
-    check(Array.isArray(entries));
-    const sizes = new Map(entries.filter(e => e?.is_dir === false).map(e => [e.name, e.size]));
-    for (let start = 0; start < size; start += MiB) {
-      const name = start / MiB + ".bin";
-      const info = declaration(declarations?.[prefix + name], MiB);
-      check(info.size === Math.min(MiB, size - start) && sizes.get(name) === info.size, "File is not fully downloaded.");
-    }
+  async function heldChunks(request, prefix, size, declarations, localOnly) {
+    const entries = await request("dirList", { inner_path: prefix.slice(0, -1), stats: true }).catch(() => null);
+    const held = localObjects(Array.isArray(entries) ? entries : [], size);
+    return held.map((state, i) => {
+      const info = declaration(declarations?.[prefix + i + ".bin"], MiB$1);
+      check(info.size === Math.min(MiB$1, size - i * MiB$1));
+      if (localOnly) check(state === "h", "File is not fully downloaded.");
+      return state;
+    });
   }
 
-  async function reader(details, declarations, request, signal, localOnly) {
+  function isMedia(type) {
+    return type?.startsWith("audio/") || type?.startsWith("video/");
+  }
+
+  function monitor(onMedia, type, options) {
+    if (!onMedia || !isMedia(type)) return;
+    options.signal.throwIfAborted();
+    const transfer = new MediaTransfer(options);
+    onMedia(type, transfer);
+    return transfer;
+  }
+
+  async function reader(details, declarations, request, signal, localOnly, onMedia) {
     const { object, size } = details;
     const prefix = "data/objects/" + object + "/";
-    if (localOnly) await checkChunks(request, prefix, size, declarations);
+    const objects = localOnly || (onMedia && isMedia(details.type))
+      ? await heldChunks(request, prefix, size, declarations, localOnly) : null;
+    const transfer = monitor(onMedia, details.type, {size, path: prefix, request, signal, objects});
     signal.throwIfAborted();
     const cache = new Map();
     signal.addEventListener("abort", () => cache.clear(), { once: true });
@@ -103,9 +269,11 @@
       signal.throwIfAborted();
       if (!cache.has(index)) {
         const path = prefix + index + ".bin";
-        const info = declaration(declarations?.[path], MiB);
-        check(info.size === Math.min(MiB, size - index * MiB));
+        const info = declaration(declarations?.[path], MiB$1);
+        check(info.size === Math.min(MiB$1, size - index * MiB$1));
+        transfer?.begin(index);
         const data = await verified(request, path, info, true, localOnly);
+        transfer?.verified(index);
         signal.throwIfAborted();
         if (cache.size === 2) cache.delete(cache.keys().next().value);
         cache.set(index, data);
@@ -117,17 +285,21 @@
     // a separate transferable buffer, including ranges across a chunk edge.
     let pending = Promise.resolve();
     function read(start, end) {
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+          start < 0 || start >= end || end > size || end - start > MiB$1) {
+        return Promise.reject(new Error("Invalid byte range."));
+      }
+      transfer?.queue(start, end);
       const result = pending.then(async () => {
-        check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
-          start >= 0 && start < end && end <= size && end - start <= MiB, "Invalid byte range.");
-        const index = Math.floor(start / MiB);
+        const index = Math.floor(start / MiB$1);
         const first = await chunk(index);
-        const split = (index + 1) * MiB;
+        const split = (index + 1) * MiB$1;
         const second = end > split ? await chunk(index + 1) : null;
         signal.throwIfAborted();
         const bytes = new Uint8Array(end - start);
-        bytes.set(first.subarray(start % MiB, end - index * MiB));
+        bytes.set(first.subarray(start % MiB$1, end - index * MiB$1));
         if (second) bytes.set(second.subarray(0, end - split), split - start);
+        transfer?.served(start, end);
         return bytes;
       });
       pending = result.catch(() => {});
@@ -160,7 +332,7 @@
 
   // PublicFileGet verifies the signed declaration, policy and digest on the node.
   // Never point an element at the raw HTTP path of a permissioned file.
-  async function openSlot(link, href, frame, signal, localOnly) {
+  async function openSlot(link, href, frame, signal, localOnly, onMedia, request) {
     const maximum = 256 * 1024;
     const data = localOnly ? await frame.publicFileGetLocal(href) : await frame.publicFileGet(href);
     signal.throwIfAborted();
@@ -168,16 +340,20 @@
       "The signed file is unavailable.");
     const bytes = Uint8Array.from(atob(data), character => character.codePointAt(0));
     check(bytes.length > 0 && bytes.length <= maximum, "Invalid signed file size.");
-    return buffered(link.filename, bytes, signal);
+    const path = "data/users/" + link.directory + "/" + link.filename;
+    const transfer = monitor(onMedia, mediaType({name: link.filename}), {size: bytes.length, path, request, signal});
+    return buffered(link.filename, bytes, signal, transfer);
   }
 
-  function buffered(name, bytes, signal) {
+  function buffered(name, bytes, signal, transfer) {
+    transfer?.verified(0);
     return {
       name, type: mediaType({name}), size: bytes.length, signal,
       async read(start, end) {
         signal.throwIfAborted();
         check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
           start >= 0 && start < end && end <= bytes.length, "Invalid byte range.");
+        transfer?.served(start, end);
         return bytes.slice(start, end);
       }
     };
@@ -195,7 +371,7 @@
     return pendingInfo.get(frame);
   }
 
-  async function openFile(links, frame, href, signal, localOnly = false) {
+  async function openFile(links, frame, href, signal, localOnly = false, onMedia) {
     const link = parseFile(links, href);
     check(link, "Invalid shared file link.");
     signal.throwIfAborted();
@@ -208,34 +384,103 @@
       check(grant === "ok", "Access was not granted.");
     }
     signal.throwIfAborted();
-    const file = link.directory
-      ? await openSlot(link, href, frame, signal, localOnly)
-      : await openManifest(link, frame.cmd.bind(frame), signal, localOnly);
-    return { ...file, localOnly };
-  }
-
-  async function openManifest(link, cmd, signal, localOnly) {
     const prefix = "cors-" + link.address + "/";
     async function request(command, params) {
       signal.throwIfAborted();
-      const result = await cmd(command, { ...params, inner_path: prefix + params.inner_path });
+      const result = await frame.cmd(command, { ...params, inner_path: prefix + params.inner_path });
       signal.throwIfAborted();
       return result;
     }
-    const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
-    check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
+    const file = link.directory
+      ? await openSlot(link, href, frame, signal, localOnly, onMedia, request)
+      : await openManifest(link, request, signal, localOnly, onMedia);
+    return { ...file, localOnly };
+  }
+
+  async function openManifest(link, request, signal, localOnly, onMedia) {
+    const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB$1 });
+    check(typeof raw === "string" && raw.length <= 32 * MiB$1, "Cannot reach the source Xite. Try again.");
     const root = JSON.parse(raw);
     check(root?.address === link.address);
     if (link.path) {
-      const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB);
+      const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB$1);
       check(info.sha512 === link.sha512, "The shared revision is unavailable.");
+      const transfer = monitor(onMedia, mediaType({name: link.filename}), {
+        size: info.size, path: link.path, request, signal
+      });
+      transfer?.begin(0);
       const bytes = await verified(request, link.path, info, true, localOnly);
       signal.throwIfAborted();
-      return buffered(link.filename, bytes, signal);
+      return buffered(link.filename, bytes, signal, transfer);
     }
-    const info = declaration(root.files?.[catalogPath], 8 * MiB);
+    const info = declaration(root.files?.[catalogPath], 8 * MiB$1);
     const catalog = await verified(request, catalogPath, info, false, localOnly);
-    return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly);
+    return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly, onMedia);
+  }
+
+  const MiB = 1024 * 1024;
+
+  // Only address the selected revision's files. A playback grant cannot
+  // silently change sharing. The node owns confirmation and persistence.
+  function sharingPaths(link, file) {
+    const prefix = "cors-" + link.address + "/";
+    if (link.directory) return [prefix + "data/users/" + link.directory + "/" + link.filename];
+    if (link.path) return [prefix + link.path];
+    return Array.from({length: Math.ceil(file.size / MiB)}, (_, i) =>
+      prefix + "data/objects/" + file.object + "/" + i + ".bin");
+  }
+
+  function label(state) {
+    if (state.mixed) return "Partly shared";
+    if (!state.sharing) return "Sharing off";
+    return state.serving ? "Sharing on" : "Sharing paused";
+  }
+
+  function valid(state) {
+    return typeof state?.sharing === "boolean" && typeof state.serving === "boolean" && typeof state.mixed === "boolean";
+  }
+
+  async function addSharing(panel, frame, link, file) {
+    const inner_paths = sharingPaths(link, file);
+    const {signal} = file;
+    let state;
+    try {
+      state = await frame.cmd("fileSharing", {inner_paths});
+    } catch {
+      return; // Older nodes have no per-file control.
+    }
+    if (signal.aborted || !valid(state)) return;
+    const group = document.createElement("span");
+    group.className = "ep-sharing";
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    const button = document.createElement("button");
+    button.type = "button";
+    group.append(status, button);
+    function render() {
+      status.textContent = label(state);
+      group.classList.toggle("enabled", state.serving && state.sharing);
+      button.textContent = state.sharing || state.mixed ? "Don’t share" : "Share";
+      button.title = "Change peer sharing for this file on your node";
+    }
+    button.addEventListener("click", async event => {
+      event.stopPropagation();
+      if (button.disabled || signal.aborted) return;
+      button.disabled = true;
+      try {
+        const result = await frame.cmd("fileSetSharing", {inner_paths, sharing: !(state.sharing || state.mixed)});
+        if (!valid(result)) throw new Error("Unavailable");
+        state = result;
+        render();
+      } catch {
+        status.textContent = "Could not change sharing";
+      } finally {
+        button.disabled = false;
+      }
+    }, {signal});
+    render();
+    panel.querySelector(".lockr-actions").append(group);
+    signal.addEventListener("abort", () => group.remove(), {once: true});
   }
 
   // Walk back once, even for long runs of punctuation after a URL.
@@ -243,6 +488,574 @@
     let end = token.length;
     while (end && /[.,!;:?)\]}"'”]/.test(token[end - 1])) end--;
     return token.slice(0, end);
+  }
+
+  // Controls bind to the same media element that owns the verified stream.
+  const icons = {
+    play: "M7 4 20 12 7 20Z",
+    pause: "M6 5H10V19H6ZM14 5H18V19H14Z",
+    back: "M8 2 4 6 8 10M4 6H14A8 8 0 1 1 5.9 16 M9 13l1-1v5 M14 12h1q1 0 1 1v3q0 1-1 1h-1q-1 0-1-1v-3q0-1 1-1",
+    forward: "M16 2 20 6 16 10M20 6H10A8 8 0 1 0 18.1 16 M9 13l1-1v5 M14 12h1q1 0 1 1v3q0 1-1 1h-1q-1 0-1-1v-3q0-1 1-1",
+    sound: "M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 5Q26 12 19 19",
+    muted: "M3 9H7L12 5V19L7 15H3ZM16 10 21 15M21 10 16 15",
+    full: "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
+    exit: "M9 4V9H4M20 9H15V4M15 20V15H20M4 15H9V20"
+  };
+
+  function part$1(tag, name, ...children) {
+    const node = document.createElement(tag);
+    node.className = "ep-" + name;
+    node.append(...children);
+    return node;
+  }
+
+  function setIcon(button, name, label) {
+    if (button.title === label) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", icons[name]);
+    const solid = name === "play" || name === "pause";
+    path.setAttribute("fill", solid ? "currentColor" : "none");
+    path.setAttribute("stroke", solid ? "none" : "currentColor");
+    path.setAttribute("stroke-width", name === "back" || name === "forward" ? "1.55" : "1.9");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.append(path);
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.replaceChildren(svg);
+  }
+
+  function button(name, icon, label, action, signal) {
+    const node = part$1("button", name);
+    node.type = "button";
+    setIcon(node, icon, label);
+    node.addEventListener("click", action, {signal});
+    return node;
+  }
+
+  function range(name, label) {
+    const input = part$1("input", name);
+    input.type = "range";
+    input.min = input.value = "0";
+    input.max = "1";
+    input.step = "any";
+    input.setAttribute("aria-label", label);
+    return input;
+  }
+
+  function clock(seconds) {
+    const total = Math.floor(seconds);
+    const pad = value => String(value).padStart(2, "0");
+    const minutes = Math.floor(total / 60);
+    const prefix = minutes >= 60 ? Math.floor(minutes / 60) + ":" + pad(minutes % 60) : minutes;
+    return prefix + ":" + pad(total % 60);
+  }
+
+  function timeline(player, signal) {
+    const seek = range("seek", "Seek");
+    const time = part$1("span", "time");
+    let scrubbing = false;
+    function paint() {
+      const duration = Number.isFinite(player.duration) ? player.duration : 0;
+      seek.disabled = duration <= 0;
+      seek.max = String(duration || 1);
+      if (!scrubbing) seek.value = String(player.currentTime);
+      const value = seek.valueAsNumber;
+      time.textContent = clock(value) + " / " + (duration ? clock(duration) : "–:––");
+      seek.setAttribute("aria-valuetext", time.textContent);
+      seek.style.setProperty("--ep-fill", 100 * value / (duration || 1) + "%");
+      // A distant seek can leave gaps between buffered ranges.
+      const fills = [];
+      for (let i = 0; duration && i < player.buffered.length; i++) {
+        const start = 100 * player.buffered.start(i) / duration;
+        const end = 100 * player.buffered.end(i) / duration;
+        fills.push("linear-gradient(90deg, transparent " + start + "%, #899dad " + start +
+          "% " + end + "%, transparent " + end + "%)");
+      }
+      seek.style.setProperty("--ep-buffer", fills.join(",") || "none");
+    }
+
+    // Preview the drag locally. Only committing the thumb requests a new range.
+    seek.addEventListener("input", () => { scrubbing = true; paint(); }, {signal});
+    seek.addEventListener("change", () => {
+      scrubbing = false;
+      if (!seek.disabled) player.currentTime = seek.valueAsNumber;
+      paint();
+    }, {signal});
+    seek.addEventListener("pointercancel", () => { scrubbing = false; paint(); }, {signal});
+    for (const event of ["loadedmetadata", "durationchange", "timeupdate", "progress", "seeked"]) {
+      player.addEventListener(event, paint, {signal});
+    }
+    paint();
+    return {seek, time};
+  }
+
+  function soundControls(player, signal) {
+    const volume = range("volume", "Volume");
+    const mute = button("mute", "sound", "Mute", () => {
+      if (player.volume === 0) {
+        player.volume = 0.5;
+        player.muted = false;
+      } else player.muted = !player.muted;
+    }, signal);
+    function update() {
+      const silent = player.muted || player.volume === 0;
+      setIcon(mute, silent ? "muted" : "sound", silent ? "Unmute" : "Mute");
+      volume.value = String(player.muted ? 0 : player.volume);
+      const percent = Math.round(volume.valueAsNumber * 100) + "%";
+      volume.setAttribute("aria-valuetext", percent);
+      volume.style.setProperty("--ep-fill", percent);
+    }
+    volume.addEventListener("input", () => {
+      player.volume = volume.valueAsNumber;
+      player.muted = false;
+      update();
+    }, {signal});
+    player.addEventListener("volumechange", update, {signal});
+    update();
+    return [mute, volume];
+  }
+
+  function speedControl(player, signal) {
+    const speed = part$1("select", "speed");
+    speed.setAttribute("aria-label", "Playback speed");
+    speed.title = "Playback speed";
+    for (const rate of [0.5, 0.75, 1, 1.25, 1.5, 2]) {
+      const option = document.createElement("option");
+      option.value = String(rate);
+      option.textContent = rate + "×";
+      speed.append(option);
+    }
+    speed.value = String(player.playbackRate);
+    speed.addEventListener("change", () => { player.playbackRate = Number(speed.value); }, {signal});
+    player.addEventListener("ratechange", () => { speed.value = String(player.playbackRate); }, {signal});
+    return speed;
+  }
+
+  function fullscreenControl(shell, signal) {
+    const full = button("fullscreen", "full", "Full screen", async () => {
+      try {
+        if (document.fullscreenElement === shell) await document.exitFullscreen();
+        else await shell.requestFullscreen();
+      } catch {
+        // A host may prohibit fullscreen even when the API is present.
+        full.hidden = true;
+      }
+    }, signal);
+    document.addEventListener("fullscreenchange", () => {
+      const on = document.fullscreenElement === shell;
+      setIcon(full, on ? "exit" : "full", on ? "Exit full screen" : "Full screen");
+    }, {signal});
+    return full;
+  }
+
+  function transport(player, badge, toggle, signal) {
+    const play = button("play", "play", "Play", toggle, signal);
+    const back = button("back", "back", "Back 10 seconds", () => {
+      player.currentTime = Math.max(0, player.currentTime - 10);
+    }, signal);
+    const forward = button("forward", "forward", "Forward 10 seconds", () => {
+      player.currentTime = Math.min(player.duration, player.currentTime + 10);
+    }, signal);
+    function update() {
+      const paused = player.paused || player.ended;
+      setIcon(play, paused ? "play" : "pause", paused ? "Play" : "Pause");
+      if (badge) badge.hidden = !paused;
+      back.disabled = forward.disabled = !Number.isFinite(player.duration) || player.duration <= 0;
+    }
+    for (const event of ["play", "pause", "ended", "durationchange", "loadedmetadata"]) {
+      player.addEventListener(event, update, {signal});
+    }
+    update();
+    return part$1("span", "transport", back, play, forward);
+  }
+
+  // Adapted from DeFlix's EpixPlayer. Scope shortcuts to this toolbar so
+  // they cannot intercept typing or control a second player in the feed.
+  function shortcuts(controls, player, toggle, signal) {
+    controls.addEventListener("keydown", event => {
+      if (event.altKey || event.ctrlKey || event.metaKey ||
+          event.target.matches("select, .ep-volume")) return;
+      switch (event.key) {
+        case "k": toggle(); break;
+        case "ArrowLeft": case "j": controls.querySelector(".ep-back").click(); break;
+        case "ArrowRight": case "l": controls.querySelector(".ep-forward").click(); break;
+        case "ArrowUp": player.volume = Math.min(1, player.volume + 0.1); break;
+        case "ArrowDown": player.volume = Math.max(0, player.volume - 0.1); break;
+        case "m": controls.querySelector(".ep-mute").click(); break;
+        case "f": controls.querySelector(".ep-fullscreen")?.click(); break;
+        default: return;
+      }
+      event.preventDefault();
+    }, {signal});
+  }
+
+  function addControls(shell, player, signal) {
+    const stage = shell.querySelector(".ep-stage");
+    if (!stage || signal.aborted) return;
+    const controller = new AbortController();
+    const events = controller.signal;
+    const controls = part$1("span", "controls");
+    let badge;
+    function fallback() {
+      controller.abort();
+      controls.remove();
+      badge?.remove();
+      player.controls = true;
+    }
+    function toggle() {
+      if (player.paused) player.play().catch(error => {
+        if (error.name !== "AbortError" && !events.aborted) fallback();
+      });
+      else player.pause();
+    }
+    try {
+      const {seek, time} = timeline(player, events);
+      const tools = part$1("span", "tools", ...soundControls(player, events), speedControl(player, events));
+      if (player.tagName === "VIDEO") {
+        badge = button("badge", "play", "Play video", toggle, events);
+        player.addEventListener("click", toggle, {signal: events});
+        if (document.fullscreenEnabled && shell.requestFullscreen) tools.append(fullscreenControl(shell, events));
+        stage.append(badge);
+      }
+      const keys = transport(player, badge, toggle, events);
+      controls.append(seek, part$1("span", "toolbar", keys, time, tools));
+      shortcuts(controls, player, toggle, events);
+      shell.append(controls);
+      signal.addEventListener("abort", () => controller.abort(), {once: true});
+      player.controls = false;
+    } catch {
+      fallback();
+    }
+  }
+
+  // Transfer display adapted from the DeFlix EpixPlayer. The node knows what
+  // is stored, while the browser alone knows which times it can play now.
+  const colors = {
+    h: ["#43d4c6", "Downloaded"], p: ["#258784", "Partial"],
+    d: ["#ffc25a", "Downloading"], q: ["#a396ff", "Queued"], ".": ["#435366", "Not yet"]
+  };
+  const known = n => Number.isFinite(n) && n >= 0;
+  const number = n => known(n) ? String(n) : "N/A";
+  function bytes(n) {
+    if (!known(n)) return "N/A";
+    if (n < 1024) return Math.round(n) + " B";
+    return n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
+  }
+  const rate = n => known(n) ? bytes(n) + "/s" : "N/A";
+  const secs = n => known(n) ? n.toFixed(1) + " s" : "N/A";
+
+  function bufferAhead(player) {
+    const t = player.currentTime;
+    for (let i = 0; i < player.buffered.length; i++) {
+      if (player.buffered.start(i) <= t && player.buffered.end(i) >= t) return player.buffered.end(i) - t;
+    }
+    return 0;
+  }
+
+  function health(snapshot, player) {
+    const {stats, complete, ahead} = snapshot;
+    const need = player.duration > 0 ? snapshot.size * player.playbackRate / player.duration : null;
+    const lead = need && known(ahead) ? ahead / need : null;
+    const buffer = bufferAhead(player);
+    if (complete) return {bars: 4, need, lead, buffer, note: "Fully downloaded. Playback can continue offline."};
+    const slow = known(stats?.rate_in) && stats.rate_in < need * 0.9;
+    let bars = [3, 8, 15, 30].filter(bound => lead > bound).length;
+    if (slow && bars) bars--;
+    let note = "Waiting for more file data.";
+    if (bars >= 2) note = "The download is keeping ahead of playback.";
+    else if (slow && buffer < 5) note = "The download is slower than playback. The player may pause to buffer.";
+    else if (stats?.rate_in > 0) note = "Downloading more of this file.";
+    return {bars, note, need, lead, buffer};
+  }
+
+  // The canvas stays one physical pixel wide per cell or wider. Position
+  // is a time estimate and moves independently of download progress.
+  function drawChunks(strip, map, position) {
+    const ctx = strip.getContext("2d");
+    if (!ctx) return;
+    const w = Math.max(strip.clientWidth * 2, map.length);
+    if (strip.width !== w) strip.width = w;
+    ctx.clearRect(0, 0, w, strip.height);
+    const cell = w / map.length;
+    const gap = cell >= 6 ? 2 : 0;
+    for (let i = 0; i < map.length; i++) {
+      ctx.fillStyle = colors[map[i]][0];
+      const start = Math.floor(i * cell);
+      ctx.fillRect(start, 3, Math.floor((i + 1) * cell) - start - gap, strip.height - 6);
+    }
+    const tick = Math.max(0, Math.min(w - 4, Math.round(position * w)));
+    ctx.fillStyle = "#102635";
+    ctx.fillRect(tick - 2, 0, 8, strip.height);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(tick, 0, 4, strip.height);
+  }
+
+  function legend(container) {
+    for (const [color, name] of Object.values(colors)) {
+      const label = document.createElement("span");
+      const dot = document.createElement("i");
+      dot.style.backgroundColor = color;
+      label.append(dot, name);
+      container.append(label);
+    }
+  }
+
+  function drawSpark(canvas, history, need) {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = Math.max(300, canvas.clientWidth * 2), h = canvas.height;
+    if (canvas.width !== w) canvas.width = w;
+    ctx.clearRect(0, 0, w, h);
+    const peak = Math.max(1, need || 0, ...history);
+    const step = w / 90;
+    history.forEach((sample, index) => {
+      const height = Math.round(sample / peak * (h - 6));
+      ctx.fillStyle = sample < need ? colors.d[0] : colors.h[0];
+      ctx.fillRect(w - (history.length - index) * step, h - height, Math.max(1, step - 2), height);
+    });
+    if (!need) return;
+    const y = h - Math.round(need / peak * (h - 6));
+    ctx.fillStyle = "#abbacc";
+    for (let x = 0; x < w; x += 13) ctx.fillRect(x, y, 6, 2);
+  }
+
+  function cachePercent(s) {
+    if (!s?.served || !known(s.served_cached)) return "N/A";
+    return Math.round(100 * s.served_cached / s.served) + "%";
+  }
+
+  function rows(snapshot, state, transfer, outRate) {
+    const s = snapshot.stats, connection = s?.session;
+    const read = s?.readahead;
+    const requested = number(s?.requests) + (s?.duplicates ? " (" + number(s.duplicates) + " repeats)" : "");
+    const connectionCount = connection?.dialed
+      ? number(connection.connected) + " / " + number(connection.dialed) : number(s?.peers_known) + " known";
+    return [
+      ["On device", bytes(snapshot.have) + " / " + bytes(snapshot.size)],
+      ["Player buffer", secs(state.buffer)],
+      ["Download", rate(s?.rate_in)], ["Playback needs", rate(state.need)],
+      ["Node ahead (est.)", secs(state.lead)], ["To player", rate(outRate)],
+      ["In flight", number(s?.inflight)], ["From node cache", cachePercent(s)],
+      ["Node requests", requested], ["Failed chunks", number(s?.batch_failures)],
+      ["Connected / dialed", connectionCount], ["Read ahead", read ? bytes(read.end - read.start) : "Idle"],
+      ["Sent to player", bytes(transfer.delivered)], ["Preview requests", number(transfer.reads)],
+      ["Node session", secs(s?.elapsed)], ["Preview open", secs((performance.now() - transfer.started) / 1000)]
+    ];
+  }
+
+  // Never copy endpoint strings, addresses, URLs, auth identifiers or node
+  // error text into an embedded page's report or clipboard.
+  function peerLines(stats) {
+    if (!Array.isArray(stats?.peers)) return [];
+    return stats.peers.slice().sort((a, b) => b.rate - a.rate).map((p, i) => {
+      const protocol = ["tcp", "quic", "tor", "i2p", "utp"].includes(p.transport) ? " " + p.transport.toUpperCase() : "";
+      const values = ["Peer " + (i + 1) + protocol, rate(p.rate), bytes(p.bytes)];
+      if (known(p.last_ms)) values.push(number(p.last_ms) + " ms/chunk");
+      if (known(p.requests)) values.push(number(p.requests) + " requests");
+      if (p.inflight) values.push(number(p.inflight) + " in flight");
+      if (p.failed) values.push(number(p.failed) + " failed");
+      return values.join(" · ");
+    });
+  }
+
+  function part(name, tag = "span", label = "") {
+    const el = document.createElement(tag);
+    el.className = "ep-" + name;
+    if (tag === "button") el.type = "button";
+    if (label) el.textContent = label;
+    return el;
+  }
+
+  function chunkLabel(stats) {
+    const {map, groups, complete} = stats;
+    if (!groups) return complete ? "Downloaded" : "Downloading";
+    if (groups > map.length && !complete) return groups + " chunks · " + Math.floor(100 * stats.have / stats.size) + "%";
+    const count = complete ? groups : map.split("h").length - 1;
+    return count + " / " + groups + (groups === 1 ? " chunk" : " chunks");
+  }
+
+  function buildPanel(transfer) {
+    const panel = part("transfer-panel");
+    panel.hidden = true;
+    const key = part("legend");
+    legend(key);
+    const note = part("verdict");
+    const grid = part("metrics");
+    const spark = part("spark", "canvas");
+    spark.height = 74;
+    spark.setAttribute("role", "img");
+    spark.setAttribute("aria-label", "Recent download rate. The dashed line is the average playback rate needed.");
+    const peers = part("peers");
+    const copy = part("copy", "button", "Copy stats");
+    const footer = part("footer");
+    const scope = part("scope");
+    footer.append(scope, copy);
+    panel.append(key, note, grid, part("chart-title", "span", "Download history · dashed line shows playback needs"), spark, peers, footer);
+    const {signal} = transfer;
+    let report, feedback;
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(report);
+        copy.textContent = "Copied";
+      } catch {
+        copy.textContent = "Clipboard blocked";
+      }
+      clearTimeout(feedback);
+      if (!signal.aborted) feedback = setTimeout(() => { copy.textContent = "Copy stats"; }, 2500);
+    }, {signal});
+    signal.addEventListener("abort", () => clearTimeout(feedback), {once: true});
+
+    function update(snapshot, state, history, rate) {
+      note.textContent = state.note;
+      const values = rows(snapshot, state, transfer, rate);
+      grid.replaceChildren(...values.map(([name, value]) => {
+        const item = part("metric");
+        item.append(part("label", "span", name), part("value", "b", value));
+        return item;
+      }));
+      const list = peerLines(snapshot.stats);
+      const caption = !list.length && snapshot.complete ? "No peer needed for playback." : "No active peer data.";
+      peers.replaceChildren(part("list-title", "strong", "Peers · " + list.length),
+        ...(list.length ? list : [caption]).map(line => part("peer", "span", line)));
+      const scopeText = transfer.objects ? "Node stats for chunk " + (snapshot.index + 1) + ". " : "";
+      scope.textContent = scopeText + (snapshot.stats?.last_error ? "Last transfer reported an error. " : "") +
+        "File data is checked against signed hashes.";
+      drawSpark(spark, history, state.need);
+      report = [state.note, chunkLabel(snapshot), scopeText, ...values.map(row => row.join("  ")), ...list].join("\n");
+    }
+    return {panel, update};
+  }
+
+  function buildDisplay(shell, transfer) {
+    const strip = part("chunks", "canvas");
+    strip.height = 28;
+    strip.setAttribute("role", "img");
+    const bar = part("transfer");
+    const bars = part("signal");
+    bars.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 4; i++) bars.append(document.createElement("i"));
+    const text = part("summary");
+    const toggle = part("transfer-toggle", "button", "Transfer");
+    toggle.setAttribute("aria-expanded", "false");
+    const details = buildPanel(transfer);
+    const heading = part("transfer-heading");
+    heading.append(bars, text, toggle);
+    bar.append(heading, strip, details.panel);
+    shell.append(bar);
+    return {strip, bars, text, toggle, ...details};
+  }
+
+  function setSummary(ui, snapshot, state) {
+    const summary = chunkLabel(snapshot) + " · " + bytes(snapshot.have);
+    if (ui.text.textContent !== summary) ui.text.textContent = summary;
+    const title = snapshot.complete ? "Downloaded" : "On device";
+    ui.strip.setAttribute("aria-label", title + " " + summary);
+    ui.strip.title = title + " " + bytes(snapshot.have) + " / " + bytes(snapshot.size);
+    ui.bars.title = state.note;
+    for (let i = 0; i < 4; i++) ui.bars.children[i].classList.toggle("lit", i < state.bars);
+  }
+
+  function observe(shell, player, transfer) {
+    const ui = buildDisplay(shell, transfer);
+    const {signal} = transfer;
+    const history = [];
+    const offset = () => playbackOffset(player, transfer.size);
+    let lastSample = performance.now(), previous = 0, rate = 0, timer, redraw;
+    let visible = true;
+    function paint() {
+      if (signal.aborted || document.hidden || !visible) return;
+      const snapshot = transfer.snapshot(offset());
+      const state = health(snapshot, player);
+      setSummary(ui, snapshot, state);
+      drawChunks(ui.strip, snapshot.map, offset() / transfer.size);
+      if (!ui.panel.hidden) ui.update(snapshot, state, history, rate);
+    }
+
+    // At most one request runs at once. A fully cached, collapsed player
+    // needs no network status loop. Reading stats never asks for more data.
+    function stopTimer() {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    async function poll() {
+      stopTimer();
+      if (signal.aborted || !visible || document.hidden || transfer.sampling) return;
+      await transfer.sample(offset);
+      if (signal.aborted || !visible || document.hidden) return;
+      const now = performance.now();
+      if (now - lastSample >= 900) {
+        rate = (transfer.delivered - previous) * 1000 / (now - lastSample);
+        lastSample = now;
+        previous = transfer.delivered;
+        history.push(transfer.snapshot(offset()).stats?.rate_in || 0);
+        if (history.length > 90) history.shift();
+      }
+      paint();
+      if (!ui.panel.hidden || (!transfer.complete && (!player.paused || transfer.loading !== undefined))) {
+        timer = setTimeout(poll, 1000);
+      }
+    }
+
+    ui.toggle.addEventListener("click", () => {
+      ui.panel.hidden = !ui.panel.hidden;
+      ui.toggle.setAttribute("aria-expanded", String(!ui.panel.hidden));
+      paint();
+      if (ui.panel.hidden && transfer.complete) stopTimer();
+      else void poll();
+    }, {signal});
+    function resume() {
+      paint();
+      if (!transfer.complete || !ui.panel.hidden || transfer.sampledIndex === undefined) void poll();
+    }
+    function repaint() {
+      cancelAnimationFrame(redraw);
+      redraw = requestAnimationFrame(paint);
+    }
+    transfer.changed = () => {
+      repaint();
+      if (transfer.loading !== undefined && !transfer.complete && !timer) void poll();
+    };
+    player.addEventListener("timeupdate", repaint, {signal});
+    for (const name of ["loadedmetadata", "seeked", "play", "pause", "ratechange"]) {
+      player.addEventListener(name, resume, {signal});
+    }
+    document.addEventListener("visibilitychange", resume, {signal});
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(repaint) : null;
+    resize?.observe(ui.strip);
+    const visibility = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+      visible = entries.at(-1).isIntersecting;
+      if (visible) resume();
+    }) : null;
+    visibility?.observe(shell);
+    signal.addEventListener("abort", () => {
+      stopTimer();
+      cancelAnimationFrame(redraw);
+      resize?.disconnect();
+      visibility?.disconnect();
+      transfer.changed = () => {};
+    }, {once: true});
+    resume();
+  }
+
+  function mountPlayback(container, type, transfer) {
+    const shell = part("shell");
+    shell.className = "epix-playback";
+    const stage = part("stage");
+    const player = document.createElement(type.split("/")[0]);
+    player.controls = true;
+    player.preload = "metadata";
+    player.playsInline = true;
+    stage.append(player);
+    shell.append(stage);
+    container.replaceChildren(shell);
+    addControls(shell, player, transfer.signal);
+    observe(shell, player, transfer);
+    return player;
   }
 
   // These references come from the embedding Xite, never from an author's post.
@@ -386,26 +1199,26 @@
     return new URL(".epix-preview/" + token, location.href).href;
   }
 
-  async function showFile(reader, container, status, fail, pdfViewer, validAddress, frame) {
+  async function showFile(reader, container, status, fail, pdfViewer, validAddress, frame, media) {
     if (reader.type === "application/pdf") {
       return openPdf(container, reader, status, fail, pdfViewer, frame);
     }
     const image = reader.type.startsWith("image/");
-    const player = document.createElement(image ? "img" : reader.type.split("/")[0]);
+    const player = media || document.createElement("img");
     player.className = "lockr-media";
     player.onerror = () => fail(new Error("Cannot preview this file. Check the format or try again."));
     if (image) {
       player.alt = reader.name;
       player.onload = () => { status.textContent = ""; };
     } else {
-      player.controls = true;
+
       player.playsInline = true;
       player.preload = "metadata";
       player.setAttribute("aria-label", reader.name);
       player.onwaiting = () => { status.textContent = "Buffering…"; };
       player.onplaying = player.onloadedmetadata = () => { status.textContent = ""; };
     }
-    container.replaceChildren(player);
+    if (image) container.replaceChildren(player);
     reader.signal.addEventListener("abort", () => {
       player.onerror = null;
       player.removeAttribute("src");
@@ -438,7 +1251,7 @@
 
   // Every client owns its preview and abort controller. Creating one never
   // modifies the page or opens a connection to another Xite.
-  function createViewer(files, getFrame, inlineImage, pdfViewer, validAddress) {
+  function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
     const pending = new WeakMap();
     const active = new Set();
     let visibility, manual, removals;
@@ -569,12 +1382,18 @@
         }
       }
       try {
-        const file = localOnly ? await files.openLocal(view.href, signal) : await files.open(view.href, signal);
+        let player;
+        const file = await openFile(links, getFrame(), view.href, signal, localOnly, (type, transfer) => {
+          expand(view);
+          view.status.textContent = "";
+          player = mountPlayback(view.viewer, type, transfer);
+        });
         signal.throwIfAborted();
         expand(view);
         view.title.textContent = file.name;
+        void addSharing(view.panel, getFrame(), files.parse(view.href), file);
         view.status.textContent = "Opening preview…";
-        await showFile(file, view.viewer, view.status, fail, pdfViewer, validAddress, getFrame());
+        await showFile(file, view.viewer, view.status, fail, pdfViewer, links.validAddress, getFrame(), player);
       } catch (error) {
         fail(error);
       }
@@ -659,7 +1478,7 @@
         return openFile(links, getFrame(), href, signal);
       }
     };
-    return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links.validAddress));
+    return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links));
   }
 
   exports.create = create;
