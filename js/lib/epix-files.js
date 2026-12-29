@@ -238,6 +238,13 @@
     return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly);
   }
 
+  // Walk back once, even for long runs of punctuation after a URL.
+  function trimLinkPunctuation(token) {
+    let end = token.length;
+    while (end && /[.,!;:?)\]}"'”]/.test(token[end - 1])) end--;
+    return token.slice(0, end);
+  }
+
   // These references come from the embedding Xite, never from an author's post.
   // Check the installed copy first. Only a missing prerequisite can open the
   // wrapper's download prompt. Declining it leaves the original file untouched.
@@ -409,6 +416,26 @@
     player.src = url;
   }
 
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function reset(view) {
+    view.viewer.replaceChildren();
+    view.button.setAttribute("aria-expanded", "false");
+    view.button.textContent = "Preview file";
+    view.title.textContent = view.caption;
+    view.status.textContent = "EpixNet may ask for permission to read this " + view.source + ". Only this file will be previewed.";
+  }
+
+  function expand(view) {
+    view.button.setAttribute("aria-expanded", "true");
+    view.button.textContent = "Close preview";
+  }
+
   // Every client owns its preview and abort controller. Creating one never
   // modifies the page or opens a connection to another Xite.
   function createViewer(files, getFrame, inlineImage, pdfViewer, validAddress) {
@@ -425,7 +452,7 @@
           const candidate = pending.get(entry.target);
           if (!candidate || !entry.isIntersecting) continue;
           unwatch(candidate);
-          if (entry.target.isConnected) open(candidate, true);
+          if (entry.target.isConnected) void open(candidate, true);
         }
       });
       pending.set(view.panel, view);
@@ -434,13 +461,6 @@
 
     function unwatch(view) {
       if (pending.delete(view.panel)) visibility.unobserve(view.panel);
-    }
-
-    function element(tag, className, text) {
-      const node = document.createElement(tag);
-      node.className = className;
-      if (text) node.textContent = text;
-      return node;
     }
 
     // The host supplies any inline image policy and its lazy image loader.
@@ -494,14 +514,6 @@
       return panel;
     }
 
-    function reset(view) {
-      view.viewer.replaceChildren();
-      view.button.setAttribute("aria-expanded", "false");
-      view.button.textContent = "Preview file";
-      view.title.textContent = view.caption;
-      view.status.textContent = "EpixNet may ask for permission to read this " + view.source + ". Only this file will be previewed.";
-    }
-
     function stop(view) {
       if (!active.delete(view)) return;
       if (manual === view) manual = null;
@@ -537,12 +549,7 @@
       if (expanded || !view.panel.isConnected) return;
       if (manual) stop(manual);
       manual = view;
-      open(view, false);
-    }
-
-    function expand(view) {
-      view.button.setAttribute("aria-expanded", "true");
-      view.button.textContent = "Close preview";
+      void open(view, false);
     }
 
     async function open(view, localOnly) {
@@ -582,7 +589,7 @@
       let start = 0;
       const pieces = [];
       for (const match of text.matchAll(pattern)) {
-        const href = match[0].replace(/[.,!;:?)\]}"'”]+$/, "");
+        const href = trimLinkPunctuation(match[0]);
         const panel = card(href, null, manualPictures);
         if (!panel) continue;
         pieces.push(text.slice(start, match.index), panel);
