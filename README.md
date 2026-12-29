@@ -47,8 +47,8 @@ behind **Preview file**. Reopening never downloads missing content or asks
 for access. Only the configured xID photo slot can load without a grant.
 See `js/utils/SharedFiles.js` for the integration.
 
-Audio and video show downloaded chunks under the timeline. Choose **Transfer**
-for buffering, speed and peer details. EpixNet shares downloaded files by
+Select the signal bars on an audio or video player to see downloaded
+chunks, buffering, speed and peer details. EpixNet shares downloaded files by
 default while serving the Xite. On supported nodes, choose **Don’t share**
 or **Share** on a file preview and confirm in EpixNet. The setting applies
 to identical content across Xites on this node. You keep the local copy.

@@ -706,6 +706,8 @@ SOFTWARE.
     let badge;
     function fallback() {
       controller.abort();
+      const pill = controls.querySelector(".ep-transfer-toggle");
+      if (pill) controls.after(pill);
       controls.remove();
       badge?.remove();
       player.controls = true;
@@ -938,29 +940,52 @@ SOFTWARE.
     const strip = part("chunks", "canvas");
     strip.height = 28;
     strip.setAttribute("role", "img");
-    const bar = part("transfer");
     const bars = part("signal");
     bars.setAttribute("aria-hidden", "true");
     for (let i = 0; i < 4; i++) bars.append(document.createElement("i"));
     const text = part("summary");
-    const toggle = part("transfer-toggle", "button", "Transfer");
+    const label = part("state");
+    const toggle = part("transfer-toggle", "button");
+    toggle.append(bars, label);
     toggle.setAttribute("aria-expanded", "false");
+    const tools = shell.querySelector(".ep-tools");
+    if (tools) tools.prepend(toggle);
+    else shell.append(toggle);
     const details = buildPanel(transfer);
+    const close = part("close-transfer", "button", "×");
+    close.setAttribute("aria-label", "Close transfer details");
     const heading = part("transfer-heading");
-    heading.append(bars, text, toggle);
-    bar.append(heading, strip, details.panel);
-    shell.append(bar);
-    return {strip, bars, text, toggle, ...details};
+    heading.append(part("list-title", "strong", "Transfer"), text, close);
+    details.panel.classList.add("ep-transfer");
+    details.panel.prepend(heading, strip);
+    shell.append(details.panel);
+    return {strip, bars, text, toggle, label, close, ...details};
   }
 
-  function setSummary(ui, snapshot, state) {
+  function playbackState(player) {
+    if (player.ended) return "Ended";
+    if (player.seeking) return "Seeking";
+    if (!player.readyState) return "Loading";
+    if (player.paused) return "Ready";
+    if (player.readyState < 3) return "Buffering";
+    return "Playing";
+  }
+
+  function setSummary(ui, snapshot, state, player) {
+    const status = playbackState(player);
+    if (ui.label.textContent !== status) {
+      ui.label.textContent = status;
+      ui.toggle.setAttribute("aria-label", status + ". Transfer details");
+    }
+    ui.toggle.title = "Transfer details · " + state.note;
+    ui.toggle.classList.toggle("waiting", status === "Buffering" || status === "Loading");
+    for (let i = 0; i < 4; i++) ui.bars.children[i].classList.toggle("lit", i < state.bars);
+    if (ui.panel.hidden) return;
     const summary = chunkLabel(snapshot) + " · " + bytes(snapshot.have);
     if (ui.text.textContent !== summary) ui.text.textContent = summary;
     const title = snapshot.complete ? "Downloaded" : "On device";
     ui.strip.setAttribute("aria-label", title + " " + summary);
     ui.strip.title = title + " " + bytes(snapshot.have) + " / " + bytes(snapshot.size);
-    ui.bars.title = state.note;
-    for (let i = 0; i < 4; i++) ui.bars.children[i].classList.toggle("lit", i < state.bars);
   }
 
   function observe(shell, player, transfer) {
@@ -974,9 +999,10 @@ SOFTWARE.
       if (signal.aborted || document.hidden || !visible) return;
       const snapshot = transfer.snapshot(offset());
       const state = health(snapshot, player);
-      setSummary(ui, snapshot, state);
+      setSummary(ui, snapshot, state, player);
+      if (ui.panel.hidden) return;
       drawChunks(ui.strip, snapshot.map, offset() / transfer.size);
-      if (!ui.panel.hidden) ui.update(snapshot, state, history, rate);
+      ui.update(snapshot, state, history, rate);
     }
 
     // At most one request runs at once. A fully cached, collapsed player
@@ -1004,12 +1030,21 @@ SOFTWARE.
       }
     }
 
-    ui.toggle.addEventListener("click", () => {
-      ui.panel.hidden = !ui.panel.hidden;
-      ui.toggle.setAttribute("aria-expanded", String(!ui.panel.hidden));
-      paint();
-      if (ui.panel.hidden && transfer.complete) stopTimer();
-      else void poll();
+    function disclose(open) {
+      ui.panel.hidden = !open;
+      ui.toggle.setAttribute("aria-expanded", String(open));
+      if (open) {
+        paint();
+        void poll();
+      } else {
+        if (transfer.complete) stopTimer();
+        ui.toggle.focus({preventScroll: true});
+      }
+    }
+    ui.toggle.addEventListener("click", () => disclose(ui.panel.hidden), {signal});
+    ui.close.addEventListener("click", () => disclose(false), {signal});
+    shell.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !ui.panel.hidden) disclose(false);
     }, {signal});
     function resume() {
       paint();
@@ -1023,7 +1058,9 @@ SOFTWARE.
       repaint();
       if (transfer.loading !== undefined && !transfer.complete && !timer) void poll();
     };
-    player.addEventListener("timeupdate", repaint, {signal});
+    for (const name of ["timeupdate", "seeking", "waiting", "playing", "ended"]) {
+      player.addEventListener(name, repaint, {signal});
+    }
     for (const name of ["loadedmetadata", "seeked", "play", "pause", "ratechange"]) {
       player.addEventListener(name, resume, {signal});
     }

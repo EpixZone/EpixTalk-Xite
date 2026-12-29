@@ -460,11 +460,14 @@ test("audio diagnostics respect grants, preserve playback and stop polling on cl
   await player.evaluate(el => { el.currentTime = 2; });
 
   const strip = shell.locator('.ep-chunks[role="img"]');
-  await strip.waitFor();
+  await strip.waitFor({ state: "hidden" });
   const toggle = shell.locator("button.ep-transfer-toggle");
   const details = shell.locator(".ep-transfer-panel");
   assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  assert.match(await toggle.getAttribute("aria-label"), /Transfer details/);
+  assert.equal(await shell.locator(".ep-tools .ep-signal").count(), 1);
   await toggle.click();
+  await strip.waitFor();
   await details.waitFor();
   await frame.waitForFunction(() => statsReads.length > 0);
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
@@ -474,10 +477,10 @@ test("audio diagnostics respect grants, preserve playback and stop polling on cl
     const rect = el.getBoundingClientRect();
     return rect.left >= 0 && rect.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
   }), "the expanded transfer panel fits the mobile card");
-  await toggle.click();
+  await shell.getByRole("button", { name: "Close transfer details" }).click();
   await details.waitFor({ state: "hidden" });
   assert.equal(await toggle.getAttribute("aria-expanded"), "false");
-  assert.ok(await strip.isVisible());
+  assert.ok(await strip.isHidden());
   assert.ok(await player.evaluate(el => el === originalPlayer && el.currentTime === 2 && el.paused));
   await toggle.click();
   await details.waitFor();
