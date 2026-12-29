@@ -286,6 +286,64 @@ test("pasted xID photos use the reader's port in both topics and comments", asyn
   assert.deepEqual([...new Set(requested)], [reader]);
 });
 
+test("pasted signed slot images outside the xID Lockr require a grant before any read", async t => {
+  const {page, frame, reply} = await forum(t, "Topic:42_alice.epix", 375);
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const digest = require("node:crypto").createHash("sha512").update(Buffer.from(png, "base64")).digest("hex").slice(0, 64);
+  const slot = lockrAddress + "/data/users/alice.epix/cover.png?sha512=" + digest;
+  const url = "epix://" + slot;
+  const sender = "http://127.0.0.1:42230/";
+  const nativeRequests = [];
+  page.on("request", request => {
+    if (request.url().startsWith(sender)) nativeRequests.push(request.url());
+  });
+  await frame.evaluate(png => {
+    const original = Page.cmd.bind(Page);
+    window.grant = false;
+    window.reads = [];
+    Page.cmd = (name, params, callback) => {
+      if (name === "corsPermission" || name === "publicFileGet" || params?.inner_path?.startsWith("cors-")) {
+        reads.push({name, params});
+        if (name === "corsPermission") return Promise.resolve(grant ? "ok" : "denied");
+        return Promise.resolve(name === "publicFileGet" && grant ? png : null);
+      }
+      return original(name, params, callback);
+    };
+  }, png);
+  const body = await frame.locator("#topic_body").evaluate((field, local) => {
+    field.value = "![Cover]()";
+    field.setSelectionRange(field.value.length - 1, field.value.length - 1);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", local);
+    field.dispatchEvent(new ClipboardEvent("paste", {clipboardData, bubbles: true, cancelable: true}));
+    return field.value;
+  }, sender + slot);
+  assert.equal(body, "![Cover](" + url + ")");
+  await reply("topic", [{...topic, body}]);
+  await reply("comments", []);
+  const card = frame.locator(".topic-full .lockr-card");
+  assert.equal(await card.count(), 1);
+  assert.equal(await frame.locator(".topic-full .body img").count(), 0);
+  assert.deepEqual(await frame.evaluate(() => reads), []);
+
+  const toggle = card.locator(".lockr-toggle");
+  const permission = {name: "corsPermission", params: [lockrAddress]};
+  await toggle.click();
+  await card.getByText(/not granted/).waitFor();
+  assert.deepEqual(await frame.evaluate(() => reads), [permission]);
+  assert.equal(await card.locator("img").count(), 0);
+
+  await frame.evaluate(() => { window.grant = true; });
+  await toggle.click();
+  await frame.waitForFunction(() => document.querySelector(".topic-full .lockr-card img")?.naturalWidth === 1);
+  assert.deepEqual(await frame.evaluate(() => reads), [permission, permission, {name: "publicFileGet", params: {url}}]);
+  assert.equal(await card.locator("img").count(), 1);
+  await toggle.click();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(await card.locator("img").count(), 0);
+  assert.deepEqual(nativeRequests, []);
+});
+
 test("a Lockr image waits for permission and only the selected comment fetches bytes", async t => {
   const { frame, wait, reply, publish } = await forum(t, "Topic:42_alice.epix", 375);
   const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -332,9 +390,41 @@ test("a public PDF renders only after approval with the local PDF worker", async
   const pdf = await sample.pdf();
   await sample.close();
   await serveLockr(frame, "guide.pdf", "application/pdf", pdf);
+  // Supply the same signed public export set as an installed Lockr. The
+  // consumer no longer carries copies of the PDF viewer and worker.
+  const fs = require("node:fs");
+  const provider = process.env.EPIX_LOCKR_TEST_XITE || path.join(root, "../EpixLockr-Xite");
+  const manifest = JSON.parse(fs.readFileSync(path.join(provider, "scripts/starter/content.json")));
+  const scripts = {};
+  for (const name of manifest.shared_assets) {
+    const bytes = fs.readFileSync(path.join(provider, name));
+    const hash = require("node:crypto").createHash("sha512").update(bytes).digest("hex").slice(0, 64);
+    assert.equal(manifest.files[name].sha512, hash);
+    const url = "epix://" + manifest.address + "/" + name + "?sha512=" + hash;
+    scripts[url] = bytes.toString("base64");
+  }
+  await frame.evaluate(({scripts, address}) => {
+    const original = Page.cmd.bind(Page);
+    window.viewerCalls = [];
+    window.installed = false;
+    Page.cmd = async (command, params, callback) => {
+      if (command === "sharedAssetGet") {
+        viewerCalls.push(params.url);
+        if (!installed || !scripts[params.url]) throw new Error("Missing viewer");
+        return scripts[params.url];
+      }
+      if (command === "xitePrerequisite") {
+        viewerCalls.push(params.address);
+        installed = params.address === address && params.download;
+        return {address, status: installed ? "ready" : "declined"};
+      }
+      return original(command, params, callback);
+    };
+  }, {scripts, address: manifest.address});
   await reply("topic", [{ ...topic, body: lockrLink }]);
   await reply("comments", []);
   assert.equal(await frame.evaluate(() => "pdfjsLib" in window), false);
+  assert.deepEqual(await frame.evaluate(() => viewerCalls), []);
   await frame.evaluate(() => { window.grant = true; });
   const card = frame.locator(".topic-full .lockr-card");
   await card.locator(".lockr-toggle").click();
@@ -344,4 +434,11 @@ test("a public PDF renders only after approval with the local PDF worker", async
   await card.locator(".lockr-toggle").click();
   assert.equal(await card.locator("canvas").count(), 0);
   assert.equal(await frame.evaluate(() => requests.filter(name => name.endsWith(".bin")).length), 2);
+  const called = await frame.evaluate(() => viewerCalls);
+  assert.equal(called.filter(value => value === manifest.address).length, 1);
+  for (const url of Object.keys(scripts)) assert.ok(called.includes(url));
+  await card.locator(".lockr-toggle").click();
+  await card.getByRole("img", {name: "Page 1 of 2"}).waitFor();
+  assert.deepEqual(await frame.evaluate(() => viewerCalls), called);
+  await card.locator(".lockr-toggle").click();
 });

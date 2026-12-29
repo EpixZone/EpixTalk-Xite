@@ -350,7 +350,7 @@ test("mobile admin navigation leaves the forum title readable and keeps Follow b
 
 async function lockrComposer(t) {
   const page = await fixture(t);
-  for (const script of ["lib/easymde.min", "lib/epix-avatar", "utils/LockrFile", "utils/MarkdownEditor"]) {
+  for (const script of ["lib/easymde.min", "lib/epix-avatar", "lib/epix-files", "utils/SharedFiles", "utils/MarkdownEditor"]) {
     await page.addScriptTag({ path: path.join(source, "js", script + ".js") });
   }
   await page.evaluate(() => {

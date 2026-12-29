@@ -9,7 +9,7 @@ var MDE_CONFIG = {
   tabSize: 2,
   previewRender: function(text, preview) {
     preview.innerHTML = Text.toMarked(text, { sanitize: true });
-    window.LockrViewer?.mount(preview);
+    window.SharedFiles?.mount(preview);
     // EasyMDE must keep the mounted elements and their event handlers.
     return null;
   },
@@ -70,12 +70,12 @@ $.fn.trigger = function(event) {
 function convertEditorPaste(cm, change) {
   if (change.origin !== "paste") return;
   const pasted = change.text.join("\n");
-  const converted = LockrFile.portablePaste(cm.getValue(), cm.indexFromPos(change.from), cm.indexFromPos(change.to), pasted);
+  const converted = SharedFiles.portablePaste(cm.getValue(), cm.indexFromPos(change.from), cm.indexFromPos(change.to), pasted);
   if (converted !== pasted) change.update(change.from, change.to, converted.split("\n"));
 }
 
 // Inline body edits and the plain textarea fallback do not use CodeMirror.
-LockrFile.installPaste(document, "#topic_body, #comment_body, textarea.editor.body");
+SharedFiles.installPaste(document, "#topic_body, #comment_body, textarea.editor.body");
 
 // Create an EasyMDE instance for a textarea, hiding the old markdown-help
 // toggle since EasyMDE has its own built-in guide button.

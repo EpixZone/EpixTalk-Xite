@@ -3,7 +3,13 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { test } = require("node:test");
-const LockrFile = require("../js/utils/LockrFile.js");
+const {EpixFrame} = require("../js/lib/epixframe.js");
+const {create} = require("../js/lib/epix-files.js");
+function client(cmd) {
+  const frame = Object.assign(Object.create(EpixFrame.prototype), {cmd});
+  return create({frame, links: EpixFrame.links});
+}
+const SharedFiles = client();
 globalThis.ethers = require("../js/lib/ethers.umd.min.js");
 
 const legacy = "epix1x8g58j92atv2qt8g3akakh6vufu95ps2v9vvfs";
@@ -52,27 +58,27 @@ function fixture(entry = {}, first = Buffer.from([21, 22]), last) {
     assert.equal(params.format, "base64");
     return chunks[key].toString("base64");
   }
-  const open = (send = cmd) => LockrFile.open(href, send, controller.signal);
+  const open = (send = cmd) => client(send).open(href, controller.signal);
   const fetched = () => calls.filter(([command]) => command === "fileNeed").map(([, params]) => params.inner_path);
   return { calls, root, chunks, cmd, controller, open, fetched };
 }
 
 test("canonical checksummed links only, including hybrid Lockrs", () => {
-  assert.deepEqual(LockrFile.parse(href), { address: hybrid, id });
-  assert.deepEqual(LockrFile.parse(href.replace(hybrid, legacy)), { address: legacy, id });
+  assert.deepEqual(SharedFiles.parse(href), { address: hybrid, id });
+  assert.deepEqual(SharedFiles.parse(href.replace(hybrid, legacy)), { address: legacy, id });
   for (const bad of [href + "&next=foo", href + "#x", href.replace(hybrid, hybrid.slice(0, -1) + "q"),
     href.replace(hybrid, "guest@" + hybrid), href.replace(hybrid, hybrid + ".example"),
     href.replace(id, "../path"), href.replace("epix:", "https:"), href.toUpperCase()]) {
-    assert.equal(LockrFile.parse(bad), null);
+    assert.equal(SharedFiles.parse(bad), null);
   }
 });
 
 test("denying or dismissing a grant makes no file request", async () => {
   const requests = [];
-  await assert.rejects(LockrFile.open(href, async (command, params) => {
+  await assert.rejects(client(async (command, params) => {
     requests.push([command, params]);
     throw new Error("cancelled");
-  }, new AbortController().signal), /not granted/);
+  }).open(href), /not granted/);
   assert.deepEqual(requests, [["corsPermission", [hybrid]]]);
 });
 

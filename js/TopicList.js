@@ -624,7 +624,7 @@ class TopicList {
     elem.data("topic_uri", topic_uri);
 
     // Recognize older Lockr posts before classifying trailing web links.
-    var body = typeof LockrFile === "undefined" ? topic.body : LockrFile.portableText(topic.body);
+    var body = typeof SharedFiles === "undefined" ? topic.body : SharedFiles.portableText(topic.body);
     var url_match = body.match(/http[s]{0,1}:\/\/[^"', \r\n)$]+/);
     if (topic.type === "group") { // Group type topic
       $(elem).addClass("topic-group");
@@ -659,7 +659,7 @@ class TopicList {
       const target = $(".body:not(.editor)", elem);
       if (type === "show" || topic_list_mode === "full") {
         target.html(Text.toMarked(body, { sanitize: true }));
-        window.LockrViewer?.mount(target[0]);
+        window.SharedFiles?.mount(target[0]);
       } else if (topic_list_mode === "tiny" || topic_list_mode === "brief") {
         target.text("");
       } else {
@@ -781,7 +781,7 @@ class TopicList {
     }
 
     var title = $(".topic-new #topic_title").val().trim();
-    var body = LockrFile.portableText($(".topic-new #topic_body").val().trim());
+    var body = SharedFiles.portableText($(".topic-new #topic_body").val().trim());
     if (!title) return $(".topic-new #topic_title").focus();
 
     $(".topic-new .button-submit").addClass("loading");

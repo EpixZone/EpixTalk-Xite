@@ -27,8 +27,16 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.63.0
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - name: Install the signed Lockr viewer fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: EpixZone/EpixLockr-Xite
+          ref: 3d73aba10d6df2527fcb6f74e19415023ac2f9f8
+          path: .test-lockr
+          persist-credentials: false
       - name: Run Chromium tests
         env:
+          EPIX_LOCKR_TEST_XITE: ${{ github.workspace }}/.test-lockr
           EPIX_BROWSER_TEST_TOOLS: ${{ runner.temp }}/browser/node_modules
         run: |
           node --test tests/*.browser.cjs

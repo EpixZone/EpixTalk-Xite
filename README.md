@@ -40,14 +40,19 @@ the viewer can buffer up to 16 MiB in memory. PDFs render page by page
 with a local PDF.js worker and range reads. HTML and SVG stay out of
 the viewer.
 
-`EpixFrame.links` handles portable URLs. The Xite uses `js/utils/LockrFile.js`
-to restrict conversion to pinned xID pictures and exact file shares.
+The optional [EpixFiles viewer](https://github.com/EpixZone/epixframe) also
+supports signed images, audio, video and PDFs from other Xites. The
+viewer asks for access before reading a non-profile file. Only the
+configured xID photo slot loads automatically. See `js/utils/SharedFiles.js`
+for the integration.
 
-Include `lockr-worker.js` and `js/lib/lockr/` when signing a release.
-The worker, PDF viewer and PDF.js 6.5.438 bundles come from
-[Epix Lockr](https://github.com/EpixZone/EpixLockr-Xite/tree/22896f067284696d2cb24b965dd330dcc81dd37f).
-The Mozilla Foundation's PDF.js bundles are covered by the
-[Apache 2.0 license](js/lib/lockr/vendor/pdf-LICENSE.txt).
+Include `js/lib/epix-files.js`, `js/utils/SharedFiles.js` and
+`lockr-worker.js` when signing a release. Keep the worker local so it
+can serve ranges from this Xite. Only PDFs need the optional Epix Lockr
+Xite declared in `content.json`. EpixNet asks before downloading it.
+The viewer loads three [pinned scripts from Epix Lockr](https://github.com/EpixZone/EpixLockr-Xite/blob/3d73aba10d6df2527fcb6f74e19415023ac2f9f8/docs/shared-viewer.md)
+from the installed copy. Update the address and all three hashes together
+when changing releases.
 
 ## Structure
 
@@ -115,9 +120,11 @@ node --test tests/*.test.cjs
 ```
 
 The browser checks use Chromium, the real page scripts, and controlled EpixFrame
-responses. Install Playwright outside the site, then point the tests at it:
+responses. Use the Epix Lockr revision pinned in `.github/workflows/tests.yml`
+for the shared PDF test. Install Playwright outside the site and set these paths.
 
 ```sh
+export EPIX_LOCKR_TEST_XITE=/path/to/EpixLockr-Xite
 export EPIX_BROWSER_TEST_TOOLS=/path/to/node_modules
 export EPIX_CHROMIUM_PATH=/path/to/chromium
 export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$EPIX_CHROMIUM_PATH"

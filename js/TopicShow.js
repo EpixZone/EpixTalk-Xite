@@ -408,7 +408,7 @@ class TopicShow {
       elem.data("rendered_body", comment.body);
       const body = $(".body:not(.editor)", elem);
       body.html(Text.toMarked(comment.body, { sanitize: true }));
-      window.LockrViewer?.mount(body[0]);
+      window.SharedFiles?.mount(body[0]);
     }
     $(".user_name", elem).text(display_name).css({"color": Text.toColor(user_name || "anonymous")}).attr("title", comment.user_address);
     $(".user_name", elem).css("cursor", "pointer").off("click").on("click", function() {
@@ -481,7 +481,7 @@ class TopicShow {
     if (!this.follow.feeds["Comments in this topic"][1].hasClass("selected")) {
       this.follow.feeds["Comments in this topic"][1].trigger("click");
     }
-    var body = LockrFile.portableText($(".comment-new #comment_body").val().trim());
+    var body = SharedFiles.portableText($(".comment-new #comment_body").val().trim());
     if (!body) {
       $(".comment-new #comment_body").focus();
       return;

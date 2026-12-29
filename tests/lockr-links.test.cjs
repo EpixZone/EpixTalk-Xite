@@ -6,11 +6,11 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
-const context = vm.createContext({ window: { EpixFrame: require("../js/lib/epixframe.js").EpixFrame } });
+const context = vm.createContext({ window: { EpixFiles: require("../js/lib/epix-files.js"), EpixFrame: require("../js/lib/epixframe.js").EpixFrame } });
 vm.runInContext(readFileSync(join(__dirname, "../js/lib/epix-avatar.js"), "utf8"), context);
 context.EpixAvatar = context.window.EpixAvatar;
 const { portableText } = vm.runInContext(
-  readFileSync(join(__dirname, "../js/utils/LockrFile.js"), "utf8") + "\nLockrFile", context);
+  readFileSync(join(__dirname, "../js/utils/SharedFiles.js"), "utf8") + "\nwindow.SharedFiles", context);
 const address = context.EpixAvatar.profileAddress;
 const path = "/data/users/alice.epix/avatar.png?sha512=" + "a".repeat(64);
 const local = "http://127.0.0.1:42230/" + address + path;
@@ -35,7 +35,9 @@ test("only complete, validated photo and file slots can be converted", () => {
   for (const base of ["http://localhost:42222/" + other, "http://epix-" + other + ".localhost:42222",
     "https://" + other + ".epix"]) {
     assert.equal(portableText(base + share), "epix://" + other + share);
-    assert.equal(portableText(base + path), base + path);
+    const slot = "epix://" + other + path;
+    assert.equal(portableText(base + path), slot);
+    assert.equal(context.window.SharedFiles.isPicture(slot), false);
   }
   for (const url of [
     local + "&extra=1", local + "#fragment", local.slice(0, -1),

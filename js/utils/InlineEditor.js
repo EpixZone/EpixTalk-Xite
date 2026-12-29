@@ -52,7 +52,7 @@ class InlineEditor {
     }
     resetTransitions();
     active_editor = this;
-    window.LockrViewer?.closeIn(this.elem[0]);
+    window.SharedFiles?.closeIn(this.elem[0]);
 
     this.editor = $("<textarea class='editor'></textarea>");
     this.editor.val(this.getContent(this.elem, "raw"));
@@ -127,8 +127,8 @@ class InlineEditor {
     if (!this.editor || this.saving) return false;
     var editor = this.editor;
     var content = editor.val();
-    if (this.elem.data("editable") === "body" && typeof LockrFile !== "undefined") {
-      content = LockrFile.portableText(content);
+    if (this.elem.data("editable") === "body" && typeof SharedFiles !== "undefined") {
+      content = SharedFiles.portableText(content);
     }
     this.saving = true;
     $(".editbar .save").addClass("loading");
