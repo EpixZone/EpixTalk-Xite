@@ -27,7 +27,7 @@ In a Lockr, choose **Share** on a file. Paste its
 Epix Talk saves both forms as the portable file link. Markdown
 links and image syntax also work. Code samples stay as text.
 
-Choose **Preview file** to request access. EpixNet manages the read
+Choose **Show** to request access. EpixNet manages the read
 permission for that whole Lockr. Opening the discussion does not contact
 remote peers for the linked file. After approval the viewer reads the signed manifest,
 the catalog and only the selected public file's chunks. Close the preview
@@ -43,9 +43,15 @@ the viewer.
 The [EpixFiles viewer](https://github.com/EpixZone/epixframe) also supports
 signed media from other Xites. Visible previews reopen when the read grant,
 file and any required viewer are already on the node. Missing files stay
-behind **Preview file**. Reopening never downloads missing content or asks
+behind **Show**. Reopening never downloads missing content or asks
 for access. Only the configured xID photo slot can load without a grant.
 See `js/utils/SharedFiles.js` for the integration.
+
+The icon identifies the file type. Choose **Show** for images, audio, video
+and PDFs. **Download** saves a ZIP through the browser. A Lockr link with
+only a file ID uses a generic icon until the signed catalog identifies the
+file. If it is a ZIP, choose **Download** to start the transfer. Archives
+never download automatically.
 
 Preview cards keep the caption above the file. Use **…** for the filename,
 source address and link. **×** closes the preview. For optional downloads,

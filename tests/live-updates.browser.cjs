@@ -358,6 +358,53 @@ test("pasted signed slot images outside the xID Lockr require a grant before any
   assert.deepEqual(nativeRequests, []);
 });
 
+test("signed file cards show the format and center the right action on desktop and mobile", async t => {
+  const {page, frame, reply} = await forum(t, "Topic:42_alice.epix", 1200);
+  const types = [["png", "Image"], ["mp3", "Audio"], ["webm", "Video"], ["pdf", "PDF"], ["zip", "ZIP archive"]];
+  const prefix = "epix://" + lockrAddress + "/sample.";
+  const body = types.map(([ext]) => prefix + ext + "?sha512=" + "a".repeat(64)).join("\n\n");
+  await reply("topic", [{...topic, body}]);
+  await reply("comments", []);
+  const cards = frame.locator(".topic-full .lockr-card");
+  assert.equal(await cards.count(), types.length);
+  for (const width of [1200, 375]) {
+    await page.setViewportSize({width, height: 800});
+    for (const [i, [ext, label]] of types.entries()) {
+      const card = cards.nth(i);
+      assert.equal(await card.locator(".lockr-type svg").getAttribute("aria-label"), label);
+      const action = ext === "zip" ? "Download" : "Show";
+      const button = card.getByRole("button", {name: action, exact: true});
+      assert.equal(await button.innerText(), action);
+      const center = box => box.x + box.width / 2;
+      assert.ok(Math.abs(center(await button.boundingBox()) - center(await card.boundingBox())) < 2);
+    }
+  }
+});
+
+test("a Lockr ZIP waits for an explicit Download after resolving an opaque link", async t => {
+  const {page, frame, reply} = await forum(t, "Topic:42_alice.epix", 375);
+  const zip = Buffer.alloc(22);
+  zip.writeUInt32LE(0x06054b50);
+  await serveLockr(frame, "notes.zip", "application/zip", zip);
+  await frame.evaluate(() => { window.grant = true; });
+  await reply("topic", [{...topic, body: "[Notes](" + lockrLink + ")"}]);
+  await reply("comments", []);
+  const card = frame.locator(".topic-full .lockr-card");
+  assert.equal(await card.locator(".lockr-type svg").getAttribute("aria-label"), "File");
+  await card.getByRole("button", {name: "Show", exact: true}).click();
+  const download = card.getByRole("button", {name: "Download", exact: true});
+  await download.waitFor();
+  assert.deepEqual(await frame.evaluate(() => fetches), ["content.json", "data/catalog.json"]);
+  assert.equal(await card.locator(".lockr-title").innerText(), "Notes");
+  const pending = page.waitForEvent("download");
+  await download.click();
+  const saved = await pending;
+  assert.equal(saved.suggestedFilename(), "notes.zip");
+  assert.deepEqual(await require("node:fs/promises").readFile(await saved.path()), zip);
+  assert.equal(await card.locator(".lockr-viewer *").count(), 0);
+  assert.deepEqual(await frame.evaluate(() => removals), []);
+});
+
 test("a Lockr image waits for permission and only the selected comment fetches bytes", async t => {
   const { frame, wait, reply, publish } = await forum(t, "Topic:42_alice.epix", 375);
   const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -414,7 +461,7 @@ test("a Lockr image waits for permission and only the selected comment fetches b
   const expected = [[{inner_path: "cors-" + lockrAddress + "/" + chunkPath, sha512}]];
   assert.deepEqual(await frame.evaluate(() => removals), expected);
   assert.equal(await photo.locator(".lockr-title").textContent(), "Photo");
-  assert.equal(await button.innerText(), "Preview");
+  assert.equal(await button.innerText(), "Show");
   await button.click();
   await photo.locator("img").waitFor();
   await frame.evaluate(() => window.dispatchEvent(new Event("pagehide")));
@@ -625,7 +672,7 @@ test("an approved PDF reopens from the local copy after refreshing EpixTalk", as
     if (state.installed === false) await frame.waitForFunction(() => viewerCalls.length || viewerChecks);
     if (state.complete === false) await frame.waitForFunction(() => requests.some(call => call.startsWith("dirList ")));
     await frame.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-    await card.getByRole("button", { name: "Preview file" }).waitFor();
+    await card.getByRole("button", { name: "Show" }).waitFor();
     assert.equal(await card.locator("canvas").count(), 0);
     if (state.granted === false) assert.deepEqual(await frame.evaluate(() => requests), []);
     await assertLocalOnly();

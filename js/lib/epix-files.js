@@ -163,20 +163,35 @@ SOFTWARE.
   const MiB = 1024 * 1024;
   const catalogPath = "data/catalog.json";
   const fileId = /^[a-f0-9]{32}$/;
+  const zipType = "application/zip";
   const extensions = new Map(Object.entries({
     webm: "video/webm", mp4: "video/mp4", ogv: "video/ogg", mov: "video/quicktime",
     webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", avif: "image/avif",
     mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg",
-    wav: "audio/wav", flac: "audio/flac", weba: "audio/webm", aac: "audio/aac", pdf: "application/pdf"
+    wav: "audio/wav", flac: "audio/flac", weba: "audio/webm", aac: "audio/aac", pdf: "application/pdf",
+    zip: zipType
   }));
   const mediaTypes = new Set(extensions.values());
   const aliases = new Map([["audio/mp3", "audio/mpeg"], ["audio/x-m4a", "audio/mp4"],
-    ["audio/x-wav", "audio/wav"], ["audio/x-flac", "audio/flac"], ["audio/x-aac", "audio/aac"]]);
+    ["audio/x-wav", "audio/wav"], ["audio/x-flac", "audio/flac"], ["audio/x-aac", "audio/aac"],
+    ["application/x-zip-compressed", zipType]]);
 
-  function mediaType({ type, name }) {
-    if (mediaTypes.has(type)) return type;
-    if (type && type !== "application/octet-stream") return aliases.get(type);
-    return extensions.get(/\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase());
+  function mediaType({ type, filename, name = filename }) {
+    const fallback = extensions.get(/\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase());
+    if (!type || type === "application/octet-stream") return fallback;
+    const declared = mediaTypes.has(type) ? type : aliases.get(type);
+    // A conflicting catalog type must never send a ZIP into an inline viewer.
+    if (fallback === zipType && declared !== zipType) return;
+    return declared;
+  }
+
+  // A Lockr id alone does not disclose its type. Only the verified catalog
+  // may upgrade the generic action to a media preview or an archive download.
+  function fileKind(file) {
+    const type = mediaType(file);
+    if (type === zipType) return "archive";
+    if (type === "application/pdf") return "pdf";
+    return type?.split("/")[0] ?? "file";
   }
 
   function check(ok, message = "The signed file information is invalid.") {
@@ -379,7 +394,7 @@ SOFTWARE.
     return pendingInfo.get(frame);
   }
 
-  async function openFile(links, frame, href, signal, localOnly, onMedia) {
+  async function openFile(links, frame, href, signal, localOnly, onMedia, onDetails) {
     const link = parseFile(links, href);
     check(link, "Invalid shared file link.");
     signal.throwIfAborted();
@@ -401,11 +416,11 @@ SOFTWARE.
     }
     const file = link.directory
       ? await openSlot(link, href, frame, signal, localOnly, onMedia, request)
-      : await openManifest(link, request, signal, localOnly, onMedia);
-    return { ...file, localOnly };
+      : await openManifest(link, request, signal, localOnly, onMedia, onDetails);
+    return file && { ...file, localOnly };
   }
 
-  async function openManifest(link, request, signal, localOnly, onMedia) {
+  async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
     const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
     check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
     const root = JSON.parse(raw);
@@ -424,7 +439,11 @@ SOFTWARE.
     }
     const info = declaration(root.files?.[catalogPath], 8 * MiB);
     const catalog = await verified(request, catalogPath, info, false, localOnly);
-    return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly, onMedia);
+    signal.throwIfAborted();
+    const details = selected(catalog, link.id);
+    // A card can switch to Download without even looking up local chunks.
+    if (onDetails?.(details) === false) return null;
+    return reader(details, root.files_optional, request, signal, localOnly, onMedia);
   }
 
   // Walk back once, even for long runs of punctuation after a URL.
@@ -432,6 +451,71 @@ SOFTWARE.
     let end = token.length;
     while (end && /[.,!;:?)\]}"'”]/.test(token[end - 1])) end--;
     return token.slice(0, end);
+  }
+
+  // Built-in paths keep cards usable offline and before the source grant.
+  const symbols = {
+    image: ["Image", "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 17l5-5 4 4 4-5 5 6M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"],
+    video: ["Video", "M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM16 10l6-4v12l-6-4"],
+    audio: ["Audio", "M9 17.5V6l11-3v12M9 10l11-3M9 17.5a3.5 2.7 0 1 1-7 0 3.5 2.7 0 1 1 7 0M20 15a3.5 2.7 0 1 1-7 0 3.5 2.7 0 1 1 7 0"],
+    file: ["File", "M14 2H6q-2 0-2 2v16q0 2 2 2h12q2 0 2-2V8ZM14 2v6h6M8 13h8M8 17h5"],
+    pdf: ["PDF", "M5 10V4q0-2 2-2h7l6 6v2M14 2v6h6M5 21h14M3 18v-5h2.5a1.5 1.5 0 0 1 0 3H3M10 13v5h1.5a2.5 2.5 0 0 0 0-5ZM17 18v-5h4M17 15.5h3"],
+    archive: ["ZIP archive", "M14 2H6q-2 0-2 2v16q0 2 2 2h12q2 0 2-2V8ZM14 2v6h6M8 5h1M10 7.5h1M8 10h1M10 12.5h1M8 15h3v3H8Z"],
+    show: ["", "M2 12q10-15 20 0-10 15-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"],
+    download: ["", "M12 3v12m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4"]
+  };
+
+  function fileIcon(kind) {
+    const [label, path] = symbols[kind];
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.classList.add("lockr-icon");
+    if (label) {
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", label);
+    } else {
+      svg.setAttribute("aria-hidden", "true");
+    }
+    const line = document.createElementNS(ns, "path");
+    line.setAttribute("d", path);
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "currentColor");
+    line.setAttribute("stroke-width", kind === "pdf" ? "1.6" : "1.9");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("stroke-linejoin", "round");
+    svg.append(line);
+    return svg;
+  }
+
+  // A ZIP is saved as a file, never navigated to or rendered as page content.
+  function archiveName(name) {
+    const base = name.replace(/\.zip$/i, "").replace(/[<>:"|?*]/g, "_")
+      .replace(/^\.+|[. ]+$/g, "").trim();
+    return (base || "download") + ".zip";
+  }
+
+  async function saveArchive(reader, status) {
+    const step = 1024 * 1024;
+    const parts = [];
+    for (let start = 0; start < reader.size; start += step) {
+      reader.signal.throwIfAborted();
+      status.textContent = "Downloading… " + Math.floor(100 * start / reader.size) + "%";
+      parts.push(await reader.read(start, Math.min(start + step, reader.size)));
+    }
+    reader.signal.throwIfAborted();
+    const link = document.createElement("a");
+    link.download = archiveName(reader.name);
+    const url = URL.createObjectURL(new Blob(parts, {type: "application/zip"}));
+    link.href = url;
+    document.body.append(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      // Give the browser time to take ownership of the Blob.
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
   }
 
   // Controls bind to the same media element that owns the verified stream.
@@ -1292,19 +1376,32 @@ SOFTWARE.
     return {options, name, hide: () => show(false)};
   }
 
+  function describe(view, file) {
+    view.kind = fileKind(file);
+    view.type.replaceChildren(fileIcon(view.kind));
+    const name = file.name || file.filename;
+    if (name) {
+      if (!view.custom) view.title.textContent = name;
+      view.source.name.textContent = name;
+    }
+  }
+
   function reset(view) {
     view.viewer.replaceChildren();
     view.source.hide();
     view.downloads = null;
     view.button.setAttribute("aria-expanded", "false");
-    view.button.setAttribute("aria-label", "Preview file");
-    view.button.title = "Preview file";
-    view.button.textContent = "Preview";
+    const archive = view.kind === "archive";
+    const label = archive ? "Download" : "Show";
+    view.button.setAttribute("aria-label", label);
+    view.button.title = label;
+    view.button.replaceChildren(fileIcon(archive ? "download" : "show"), label);
     view.status.textContent = "";
   }
 
   function expand(view) {
-    const action = view.downloads?.length ? "Close preview and remove local download" : "Close preview";
+    let action = view.kind === "archive" ? "Cancel download" : "Close preview";
+    if (view.downloads?.length) action = "Close preview and remove local download";
     view.button.setAttribute("aria-expanded", "true");
     view.button.setAttribute("aria-label", action);
     view.button.title = action;
@@ -1388,16 +1485,20 @@ SOFTWARE.
       const source = sourceDetails(file, href, getFrame());
       const header = element("span", "lockr-header");
       const actions = element("span", "lockr-actions");
-      const button = control("button button-small lockr-toggle", "Preview file");
+      const type = element("span", "lockr-type");
+      const heading = element("span", "lockr-heading");
+      heading.append(type, title);
+      const button = control("button button-small lockr-toggle", "Show");
       actions.append(source.options, button);
-      header.append(title, actions);
+      header.append(heading, actions);
       const status = element("output", "lockr-status");
       const viewer = element("span", "lockr-viewer");
       panel.append(header, status, viewer);
-      const view = {panel, title, button, status, viewer, href, source, custom, address: file.address};
+      const view = {panel, type, title, button, status, viewer, href, source, custom, address: file.address};
+      describe(view, file);
       reset(view);
       button.addEventListener("click", () => toggle(view));
-      if (!manualPictures) watch(view);
+      if (!manualPictures && view.kind !== "archive") watch(view);
       return panel;
     }
 
@@ -1449,6 +1550,7 @@ SOFTWARE.
 
     async function open(view, localOnly) {
       const signal = start(view);
+      const downloading = !localOnly && view.kind === "archive";
       if (!localOnly) {
         expand(view);
         view.status.textContent = "Checking access…";
@@ -1469,12 +1571,21 @@ SOFTWARE.
           expand(view);
           view.status.textContent = "";
           player = mountPlayback(view.viewer, type, transfer);
+        }, details => {
+          // Opaque Lockr links reveal their type only after catalog verification.
+          // An explicit Download is required even when all bytes are cached.
+          describe(view, details);
+          return downloading === (view.kind === "archive");
         });
         signal.throwIfAborted();
+        if (!file) return stop(view);
+        if (fileKind(file) === "archive") {
+          if (downloading) await saveArchive(file, view.status);
+          if (!signal.aborted) stop(view);
+          return;
+        }
         view.downloads = file.downloads;
         expand(view);
-        if (!view.custom) view.title.textContent = file.name;
-        view.source.name.textContent = file.name;
         view.status.textContent = "Opening preview…";
         await showFile(file, view.viewer, view.status, fail, {
           pdfViewer, validAddress: links.validAddress, frame: getFrame(), media: player
