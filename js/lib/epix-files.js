@@ -49,6 +49,9 @@ SOFTWARE.
   }
 
   class MediaTransfer {
+    delivered = 0;
+    reads = 0;
+
     constructor({size, path, objects, request, signal}) {
       this.size = size;
       this.path = path;
@@ -58,8 +61,6 @@ SOFTWARE.
       this.pending = new Map();
       this.held = objects || ["."];
       this.started = performance.now();
-      this.delivered = 0;
-      this.reads = 0;
       this.changed = () => {};
     }
 
@@ -133,7 +134,8 @@ SOFTWARE.
       const common = {stats, index, size: this.size, complete: this.complete};
       if (!this.objects) {
         const raw = reportedMap(stats);
-        const map = this.complete ? "h".repeat(raw.length || 1) : raw || (this.loading === 0 ? "d" : ".");
+        const fallback = this.loading === 0 ? "d" : ".";
+        const map = this.complete ? "h".repeat(raw.length || 1) : raw || fallback;
         const have = this.complete ? this.size : Math.min(this.size, Math.max(0, Number(stats?.have) || 0));
         const total = stats?.chunks?.groups;
         const groups = raw && Number.isSafeInteger(total) && total >= map.length ? total : null;
@@ -371,7 +373,7 @@ SOFTWARE.
     return pendingInfo.get(frame);
   }
 
-  async function openFile(links, frame, href, signal, localOnly = false, onMedia) {
+  async function openFile(links, frame, href, signal, localOnly, onMedia) {
     const link = parseFile(links, href);
     check(link, "Invalid shared file link.");
     signal.throwIfAborted();
@@ -570,7 +572,8 @@ SOFTWARE.
       seek.style.setProperty("--ep-fill", 100 * value / (duration || 1) + "%");
       // A distant seek can leave gaps between buffered ranges.
       const fills = [];
-      for (let i = 0; duration && i < player.buffered.length; i++) {
+      const ranges = duration ? player.buffered.length : 0;
+      for (let i = 0; i < ranges; i++) {
         const start = 100 * player.buffered.start(i) / duration;
         const end = 100 * player.buffered.end(i) / duration;
         fills.push("linear-gradient(90deg, transparent " + start + "%, #899dad " + start +
@@ -1199,7 +1202,7 @@ SOFTWARE.
     return new URL(".epix-preview/" + token, location.href).href;
   }
 
-  async function showFile(reader, container, status, fail, pdfViewer, validAddress, frame, media) {
+  async function showFile(reader, container, status, fail, {pdfViewer, validAddress, frame, media}) {
     if (reader.type === "application/pdf") {
       return openPdf(container, reader, status, fail, pdfViewer, frame);
     }
@@ -1211,9 +1214,6 @@ SOFTWARE.
       player.alt = reader.name;
       player.onload = () => { status.textContent = ""; };
     } else {
-
-      player.playsInline = true;
-      player.preload = "metadata";
       player.setAttribute("aria-label", reader.name);
       player.onwaiting = () => { status.textContent = "Buffering…"; };
       player.onplaying = player.onloadedmetadata = () => { status.textContent = ""; };
@@ -1393,7 +1393,9 @@ SOFTWARE.
         view.title.textContent = file.name;
         void addSharing(view.panel, getFrame(), files.parse(view.href), file);
         view.status.textContent = "Opening preview…";
-        await showFile(file, view.viewer, view.status, fail, pdfViewer, links.validAddress, getFrame(), player);
+        await showFile(file, view.viewer, view.status, fail, {
+          pdfViewer, validAddress: links.validAddress, frame: getFrame(), media: player
+        });
       } catch (error) {
         fail(error);
       }
@@ -1475,7 +1477,7 @@ SOFTWARE.
         return openFile(links, getFrame(), href, signal, true);
       },
       open(href, signal = new AbortController().signal) {
-        return openFile(links, getFrame(), href, signal);
+        return openFile(links, getFrame(), href, signal, false);
       }
     };
     return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links));
