@@ -231,8 +231,28 @@ SOFTWARE.
     return binary ? bytes : JSON.parse(result);
   }
 
-  function selected(catalog, id) {
-    check(catalog?.version === 1 && Array.isArray(catalog.files) && catalog.files.length <= 4096);
+  // The catalog and both optional pages must belong to the same signed root.
+  // Never scan other folders or treat a missing pointer as a legacy catalog.
+  async function indexedFile(id, declarations, request, signal, localOnly) {
+    async function page(path) {
+      const info = declaration(declarations?.[path], 8 * MiB);
+      const document = await verified(request, path, info, false, localOnly);
+      signal.throwIfAborted();
+      return document;
+    }
+
+    const lookup = await page("data/lookup/" + id.slice(0, 2) + ".json");
+    const locations = lookup?.locations;
+    check(lookup?.version === 1 && locations && typeof locations === "object" && !Array.isArray(locations));
+    check(Object.hasOwn(locations, id), "This file is no longer available.");
+    const token = locations[id];
+    check(typeof token === "string" && fileId.test(token));
+    const folder = await page("data/folders/" + token + ".json");
+    return selected(folder, id, 4096);
+  }
+
+  function selected(catalog, id, limit = 100_000) {
+    check(catalog?.version === 1 && Array.isArray(catalog.files) && catalog.files.length <= limit);
     const files = catalog.files.filter(file => file?.id === id);
     check(files.length === 1, "This file is no longer available.");
     const entry = files[0];
@@ -440,7 +460,10 @@ SOFTWARE.
     const info = declaration(root.files?.[catalogPath], 8 * MiB);
     const catalog = await verified(request, catalogPath, info, false, localOnly);
     signal.throwIfAborted();
-    const details = selected(catalog, link.id);
+    check(catalog?.version === 1);
+    const details = catalog.indexed === true
+      ? await indexedFile(link.id, root.files_optional, request, signal, localOnly)
+      : selected(catalog, link.id);
     // A card can switch to Download without even looking up local chunks.
     if (onDetails?.(details) === false) return null;
     return reader(details, root.files_optional, request, signal, localOnly, onMedia);
