@@ -38,6 +38,10 @@ async function forum(t, route, width) {
     const send = message => frame.contentWindow.postMessage(message, location.origin);
     window.events = (event, address = info.address) => send({ cmd: "setSiteInfo", params: { ...info, event, address } });
     window.reconnect = () => send({ cmd: "wrapperOpenedWebsocket" });
+    window.reloadForum = permissions => {
+      info.settings.permissions = permissions;
+      frame.contentWindow.location.reload();
+    };
     window.queries = { topics: [], topic: [], comments: [] };
     window.sql = {};
     window.reports = [];
@@ -215,7 +219,7 @@ const fileId = "f".repeat(32);
 const lockrLink = "epix://" + lockrAddress + "/?file=" + fileId;
 const chunkPath = "data/objects/" + fileId + "/0.bin";
 
-async function serveLockr(frame, name, type, bytes) {
+async function serveLockr(frame, name, type, bytes, complete = true) {
   const { createHash } = require("node:crypto");
   const info = data => ({ size: data.length, sha512: createHash("sha512").update(data).digest("hex").slice(0, 64) });
   const file = { id: fileId, name, type, size: bytes.length };
@@ -224,9 +228,10 @@ async function serveLockr(frame, name, type, bytes) {
     address: lockrAddress, files: { "data/catalog.json": info(Buffer.from(catalog)) }, files_optional: { [chunkPath]: info(bytes) }
   });
   const files = { "content.json": manifest, "data/catalog.json": catalog, [chunkPath]: bytes.toString("base64") };
-  await frame.evaluate(({ address, files }) => {
+  await frame.evaluate(({ address, files, chunk, size }) => {
     const original = Page.cmd.bind(Page);
     window.requests = [];
+    window.fetches = [];
     window.grant = false;
     Page.cmd = (command, params, callback) => {
       if (command === "corsPermission") {
@@ -236,11 +241,15 @@ async function serveLockr(frame, name, type, bytes) {
       if (params?.inner_path?.startsWith("cors-")) {
         requests.push(command + " " + params.inner_path);
         const file = params.inner_path.slice(("cors-" + address + "/").length);
+        if (command === "dirList" && params.stats && file === chunk.slice(0, chunk.lastIndexOf("/"))) {
+          return Promise.resolve([{ name: "0.bin", size, is_dir: false }]);
+        }
+        if (command === "fileNeed" || (command === "fileGet" && params.required !== false)) fetches.push(file);
         return Promise.resolve(command === "fileNeed" ? "ok" : files[file]);
       }
       return original(command, params, callback);
     };
-  }, { address: lockrAddress, files });
+  }, { address: lockrAddress, files, chunk: chunkPath, size: complete ? bytes.length : bytes.length - 1 });
 }
 
 test("pasted xID photos use the reader's port in both topics and comments", async t => {
@@ -383,8 +392,32 @@ test("a Lockr image waits for permission and only the selected comment fetches b
   assert.equal(await frame.locator(".lockr-card img").count(), 0);
 });
 
-test("a public PDF renders only after approval with the local PDF worker", async t => {
-  const { frame, reply } = await forum(t, "Topic:42_alice.epix", 750);
+async function servePdfViewer(frame, viewer, installed = false) {
+  await frame.evaluate(({scripts, address, installed}) => {
+    const original = Page.cmd.bind(Page);
+    window.viewerCalls = [];
+    window.viewerChecks = 0;
+    Page.cmd = async (command, params, callback) => {
+      if (command === "sharedAssetGet") {
+        viewerCalls.push(params.url);
+        if (!installed || !scripts[params.url]) throw new Error("Missing viewer");
+        return scripts[params.url];
+      }
+      if (command === "xitePrerequisite") {
+        window.viewerChecks++;
+        if (params.download) {
+          viewerCalls.push(params.address);
+          installed = params.address === address;
+        }
+        return {address, status: installed ? "ready" : "missing"};
+      }
+      return original(command, params, callback);
+    };
+  }, { ...viewer, installed });
+}
+
+test("an approved PDF reopens from the local copy after refreshing EpixTalk", async t => {
+  const { page, frame, reply, wait } = await forum(t, "Topic:42_alice.epix", 750);
   const sample = await browser.newPage();
   await sample.setContent("<h1>Preview</h1><p style='break-before: page'>Second page</p>");
   const pdf = await sample.pdf();
@@ -403,24 +436,8 @@ test("a public PDF renders only after approval with the local PDF worker", async
     const url = "epix://" + manifest.address + "/" + name + "?sha512=" + hash;
     scripts[url] = bytes.toString("base64");
   }
-  await frame.evaluate(({scripts, address}) => {
-    const original = Page.cmd.bind(Page);
-    window.viewerCalls = [];
-    window.installed = false;
-    Page.cmd = async (command, params, callback) => {
-      if (command === "sharedAssetGet") {
-        viewerCalls.push(params.url);
-        if (!installed || !scripts[params.url]) throw new Error("Missing viewer");
-        return scripts[params.url];
-      }
-      if (command === "xitePrerequisite") {
-        viewerCalls.push(params.address);
-        installed = params.address === address && params.download;
-        return {address, status: installed ? "ready" : "declined"};
-      }
-      return original(command, params, callback);
-    };
-  }, {scripts, address: manifest.address});
+  const viewer = { scripts, address: manifest.address };
+  await servePdfViewer(frame, viewer);
   await reply("topic", [{ ...topic, body: lockrLink }]);
   await reply("comments", []);
   assert.equal(await frame.evaluate(() => "pdfjsLib" in window), false);
@@ -440,5 +457,36 @@ test("a public PDF renders only after approval with the local PDF worker", async
   await card.locator(".lockr-toggle").click();
   await card.getByRole("img", {name: "Page 1 of 2"}).waitFor();
   assert.deepEqual(await frame.evaluate(() => viewerCalls), called);
-  await card.locator(".lockr-toggle").click();
+
+  // Reload the actual Xite iframe. Only the node's files and grant survive.
+  async function reload({ granted = true, complete = true, installed = true } = {}) {
+    await page.evaluate(permissions => reloadForum(permissions), granted ? ["Cors:" + lockrAddress] : []);
+    await wait("comments");
+    await serveLockr(frame, "guide.pdf", "application/pdf", pdf, complete);
+    await servePdfViewer(frame, viewer, installed);
+    await reply("topic", [{ ...topic, body: lockrLink }]);
+    await reply("comments", []);
+    await card.scrollIntoViewIfNeeded();
+  }
+  async function assertLocalOnly() {
+    assert.deepEqual(await frame.evaluate(() => fetches), []);
+    assert.equal(await frame.evaluate(() => requests.includes("corsPermission")), false);
+    assert.equal((await frame.evaluate(() => viewerCalls)).includes(manifest.address), false);
+  }
+
+  await reload();
+  await card.getByRole("img", { name: "Page 1 of 2" }).waitFor();
+  assert.ok(await frame.evaluate(() => requests.some(call => call.startsWith("fileGet ") && call.endsWith("0.bin"))));
+  await assertLocalOnly();
+
+  for (const state of [{ installed: false }, { complete: false }, { granted: false }]) {
+    await reload(state);
+    if (state.installed === false) await frame.waitForFunction(() => viewerCalls.length || viewerChecks);
+    if (state.complete === false) await frame.waitForFunction(() => requests.some(call => call.startsWith("dirList ")));
+    await frame.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await card.getByRole("button", { name: "Preview file" }).waitFor();
+    assert.equal(await card.locator("canvas").count(), 0);
+    if (state.granted === false) assert.deepEqual(await frame.evaluate(() => requests), []);
+    await assertLocalOnly();
+  }
 });

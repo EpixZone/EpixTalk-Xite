@@ -777,6 +777,12 @@
       return this.cmd('corsPermission', [address]);
     }
 
+    // A distinct command keeps older nodes from silently fetching a slot.
+    async publicFileGetLocal(url) {
+      if (!xiteLinks.parsePublicFile(url)) throw new TypeError('Invalid public file reference');
+      return this.cmd('publicFileGetLocal', {url});
+    }
+
     async publicFileGet(url, options = {}) {
       if (!xiteLinks.parsePublicFile(url)) throw new TypeError('Invalid public file reference');
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid read options');

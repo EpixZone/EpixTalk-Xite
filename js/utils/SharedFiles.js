@@ -1,4 +1,4 @@
-// Any other signed media or Lockr share waits for a preview click.
+// Only the configured photo slot can display without a source grant.
 window.SharedFiles = window.EpixFiles.create({
   frame: () => window.Page,
   links: window.EpixFrame.links,

@@ -46,8 +46,10 @@
 
   // fileNeed verifies the node's current version. Also compare each response
   // to the same snapshot, so a sync cannot mix versions during playback.
-  async function verified(request, path, info, binary) {
-    check(await request("fileNeed", { inner_path: path, max_bytes: info.size }) === "ok", "This file is unavailable.");
+  async function verified(request, path, info, binary, localOnly) {
+    if (!localOnly) {
+      check(await request("fileNeed", { inner_path: path, max_bytes: info.size }) === "ok", "This file is unavailable.");
+    }
     const result = await request("fileGet", {
       inner_path: path, required: false, format: binary ? "base64" : "text", max_bytes: info.size
     });
@@ -77,9 +79,24 @@
     return { name: entry.name, size: entry.size, object, type };
   }
 
-  function reader(details, declarations, request, signal) {
+  // Check the selected object's directory once. The signed snapshot still
+  // governs every range, and a later eviction must never start a download.
+  async function checkChunks(request, prefix, size, declarations) {
+    const entries = await request("dirList", { inner_path: prefix.slice(0, -1), stats: true });
+    check(Array.isArray(entries));
+    const sizes = new Map(entries.filter(e => e?.is_dir === false).map(e => [e.name, e.size]));
+    for (let start = 0; start < size; start += MiB) {
+      const name = start / MiB + ".bin";
+      const info = declaration(declarations?.[prefix + name], MiB);
+      check(info.size === Math.min(MiB, size - start) && sizes.get(name) === info.size, "File is not fully downloaded.");
+    }
+  }
+
+  async function reader(details, declarations, request, signal, localOnly) {
     const { object, size } = details;
     const prefix = "data/objects/" + object + "/";
+    if (localOnly) await checkChunks(request, prefix, size, declarations);
+    signal.throwIfAborted();
     const cache = new Map();
     signal.addEventListener("abort", () => cache.clear(), { once: true });
     async function chunk(index) {
@@ -88,7 +105,7 @@
         const path = prefix + index + ".bin";
         const info = declaration(declarations?.[path], MiB);
         check(info.size === Math.min(MiB, size - index * MiB));
-        const data = await verified(request, path, info, true);
+        const data = await verified(request, path, info, true, localOnly);
         signal.throwIfAborted();
         if (cache.size === 2) cache.delete(cache.keys().next().value);
         cache.set(index, data);
@@ -143,9 +160,9 @@
 
   // PublicFileGet verifies the signed declaration, policy and digest on the node.
   // Never point an element at the raw HTTP path of a permissioned file.
-  async function openSlot(link, href, frame, signal) {
+  async function openSlot(link, href, frame, signal, localOnly) {
     const maximum = 256 * 1024;
-    const data = await frame.publicFileGet(href);
+    const data = localOnly ? await frame.publicFileGetLocal(href) : await frame.publicFileGet(href);
     signal.throwIfAborted();
     check(typeof data === "string" && data.length > 0 && data.length <= 4 * Math.ceil(maximum / 3),
       "The signed file is unavailable.");
@@ -166,20 +183,38 @@
     };
   }
 
-  async function openFile(links, frame, href, signal) {
+  // Cards entering the viewport together can share an in-flight siteInfo read.
+  // Never retain the result. The node also rechecks access on each file read.
+  const pendingInfo = new WeakMap();
+
+  function currentInfo(frame) {
+    if (!pendingInfo.has(frame)) {
+      const request = Promise.resolve(frame.siteInfo()).finally(() => pendingInfo.delete(frame));
+      pendingInfo.set(frame, request);
+    }
+    return pendingInfo.get(frame);
+  }
+
+  async function openFile(links, frame, href, signal, localOnly = false) {
     const link = parseFile(links, href);
     check(link, "Invalid shared file link.");
     signal.throwIfAborted();
 
-    // A grant belongs to the source Xite. Let the wrapper recheck it each time.
-    const grant = await frame.corsPermission(link.address).catch(() => null);
+    if (localOnly) {
+      const permissions = (await currentInfo(frame))?.settings?.permissions;
+      check(Array.isArray(permissions) && permissions.includes("Cors:" + link.address), "No existing grant.");
+    } else {
+      const grant = await frame.corsPermission(link.address).catch(() => null);
+      check(grant === "ok", "Access was not granted.");
+    }
     signal.throwIfAborted();
-    check(grant === "ok", "Access was not granted.");
-    if (link.directory) return openSlot(link, href, frame, signal);
-    return openManifest(link, frame.cmd.bind(frame), signal);
+    const file = link.directory
+      ? await openSlot(link, href, frame, signal, localOnly)
+      : await openManifest(link, frame.cmd.bind(frame), signal, localOnly);
+    return { ...file, localOnly };
   }
 
-  async function openManifest(link, cmd, signal) {
+  async function openManifest(link, cmd, signal, localOnly) {
     const prefix = "cors-" + link.address + "/";
     async function request(command, params) {
       signal.throwIfAborted();
@@ -187,31 +222,33 @@
       signal.throwIfAborted();
       return result;
     }
-    const raw = await request("fileGet", { inner_path: "content.json", required: true, max_bytes: 32 * MiB });
+    const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
     check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
     const root = JSON.parse(raw);
     check(root?.address === link.address);
     if (link.path) {
       const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB);
       check(info.sha512 === link.sha512, "The shared revision is unavailable.");
-      const bytes = await verified(request, link.path, info, true);
+      const bytes = await verified(request, link.path, info, true, localOnly);
       signal.throwIfAborted();
       return buffered(link.filename, bytes, signal);
     }
     const info = declaration(root.files?.[catalogPath], 8 * MiB);
-    const catalog = await verified(request, catalogPath, info, false);
-    return reader(selected(catalog, link.id), root.files_optional, request, signal);
+    const catalog = await verified(request, catalogPath, info, false, localOnly);
+    return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly);
   }
 
   // These references come from the embedding Xite, never from an author's post.
   // Check the installed copy first. Only a missing prerequisite can open the
   // wrapper's download prompt. Declining it leaves the original file untouched.
-  async function installViewer(frame, provider, signal, status) {
+  async function installViewer(frame, provider, reader, status) {
+    const {signal, localOnly} = reader;
     const href = name => "epix://" + provider.address + "/" + name + "?sha512=" + provider.pins[name];
     const script = href("pdf-viewer.js");
     try {
       await frame.loadSharedScript(script, signal);
-    } catch {
+    } catch (error) {
+      if (localOnly) throw error;
       signal.throwIfAborted();
       status.textContent = "Checking the PDF viewer…";
       await frame.ensurePrerequisite(provider.address, signal);
@@ -228,7 +265,7 @@
     if (!provider) throw new Error("Open the original file to view this PDF.");
     try {
       status.textContent = "Opening the PDF viewer…";
-      const load = await installViewer(frame, provider, reader.signal, status);
+      const load = await installViewer(frame, provider, reader, status);
       reader.signal.throwIfAborted();
       status.textContent = "";
       await globalThis.PdfViewer.open(container, reader, reader.signal, fail, load);
@@ -290,12 +327,12 @@
     if (event.data?.channel !== channel || event.origin !== location.origin ||
         event.source !== navigator.serviceWorker.controller || event.source?.scriptURL !== script.href) return;
     const port = event.ports[0];
-    if (!port) return;
+    if (!port || event.data.token !== token) return;
     let cancelled = false;
     const closed = () => cancelled || reader.signal.aborted;
     port.onmessage = () => { cancelled = true; };
     try {
-      if (event.data.token !== token || closed()) return port.postMessage(null);
+      if (closed()) return port.postMessage(null);
       const range = event.data.range;
       if (!range) return port.postMessage({ size: reader.size, type: reader.type });
       if (!range.first) await waitForPlayback(player, port, closed);
@@ -375,7 +412,29 @@
   // Every client owns its preview and abort controller. Creating one never
   // modifies the page or opens a connection to another Xite.
   function createViewer(files, getFrame, inlineImage, pdfViewer, validAddress) {
-    let current;
+    const pending = new WeakMap();
+    const active = new Set();
+    let visibility, manual, removals;
+
+    // A card may belong to a long feed or a hidden editor. Only visible cards
+    // can attempt a local preview, and an explicit click always takes priority.
+    function watch(view) {
+      if (typeof IntersectionObserver !== "function") return;
+      visibility ??= new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          const candidate = pending.get(entry.target);
+          if (!candidate || !entry.isIntersecting) continue;
+          unwatch(candidate);
+          if (entry.target.isConnected) open(candidate, true);
+        }
+      });
+      pending.set(view.panel, view);
+      visibility.observe(view.panel);
+    }
+
+    function unwatch(view) {
+      if (pending.delete(view.panel)) visibility.unobserve(view.panel);
+    }
 
     function element(tag, className, text) {
       const node = document.createElement(tag);
@@ -431,6 +490,7 @@
       const view = { panel, title, button, status, viewer, href, source: file.filename ? "Xite" : "Lockr", caption: title.textContent };
       reset(view);
       button.addEventListener("click", () => toggle(view));
+      if (!manualPictures) watch(view);
       return panel;
     }
 
@@ -442,39 +502,69 @@
       view.status.textContent = "EpixNet may ask for permission to read this " + view.source + ". Only this file will be previewed.";
     }
 
-    function close() {
-      if (!current) return;
-      const { view, controller } = current;
-      current = null;
-      controller.abort();
+    function stop(view) {
+      if (!active.delete(view)) return;
+      if (manual === view) manual = null;
+      view.controller.abort();
       reset(view);
+      if (!active.size) {
+        removals.disconnect();
+        window.removeEventListener("pagehide", close);
+      }
     }
 
-    async function toggle(view) {
-      const wasOpen = current?.view === view;
-      close();
-      if (wasOpen || !view.panel.isConnected) return;
-      const controller = new AbortController();
-      current = { view, controller };
-      // A rerender can remove a card during a permission prompt or a read.
-      const observer = new MutationObserver(() => {
-        if (!view.panel.isConnected) close();
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-      controller.signal.addEventListener("abort", () => observer.disconnect(), {once: true});
-      window.addEventListener("pagehide", close, {once: true, signal: controller.signal});
+    function close() {
+      for (const view of active) stop(view);
+    }
+
+    function start(view) {
+      if (!active.size) {
+        removals ??= new MutationObserver(() => {
+          for (const entry of active) if (!entry.panel.isConnected) stop(entry);
+        });
+        removals.observe(document.body, { childList: true, subtree: true });
+        window.addEventListener("pagehide", close, {once: true});
+      }
+      active.add(view);
+      view.controller = new AbortController();
+      return view.controller.signal;
+    }
+
+    function toggle(view) {
+      unwatch(view);
+      const expanded = view.button.getAttribute("aria-expanded") === "true";
+      stop(view);
+      if (expanded || !view.panel.isConnected) return;
+      if (manual) stop(manual);
+      manual = view;
+      open(view, false);
+    }
+
+    function expand(view) {
       view.button.setAttribute("aria-expanded", "true");
       view.button.textContent = "Close preview";
-      view.status.textContent = "Checking access…";
+    }
+
+    async function open(view, localOnly) {
+      const signal = start(view);
+      if (!localOnly) {
+        expand(view);
+        view.status.textContent = "Checking access…";
+      }
       function fail(error) {
-        if (controller.signal.aborted) return;
-        close();
-        view.status.textContent = error instanceof Error && !(error instanceof SyntaxError)
-          ? error.message : "Could not load this file. Check your connection or open the source Xite.";
+        if (signal.aborted) return;
+        stop(view);
+        // Missing bytes, a revoked grant or a missing viewer leave the ordinary
+        // preview action in place. Only a user action may prompt or download.
+        if (!localOnly) {
+          view.status.textContent = error instanceof Error && !(error instanceof SyntaxError)
+            ? error.message : "Could not load this file. Check your connection or open the source Xite.";
+        }
       }
       try {
-        const file = await files.open(view.href, controller.signal);
-        controller.signal.throwIfAborted();
+        const file = localOnly ? await files.openLocal(view.href, signal) : await files.open(view.href, signal);
+        signal.throwIfAborted();
+        expand(view);
         view.title.textContent = file.name;
         view.status.textContent = "Opening preview…";
         await showFile(file, view.viewer, view.status, fail, pdfViewer, validAddress, getFrame());
@@ -518,7 +608,11 @@
     }
 
     function closeIn(body) {
-      if (current && body.contains(current.view.panel)) close();
+      for (const panel of body.querySelectorAll?.(".lockr-card") || []) {
+        const view = pending.get(panel);
+        if (view) unwatch(view);
+      }
+      for (const view of active) if (body.contains(view.panel)) stop(view);
     }
     return { mount, close, closeIn };
   }
@@ -550,6 +644,9 @@
       },
       installPaste(root, selector) {
         return links.installPaste(root, accepts, selector);
+      },
+      openLocal(href, signal = new AbortController().signal) {
+        return openFile(links, getFrame(), href, signal, true);
       },
       open(href, signal = new AbortController().signal) {
         return openFile(links, getFrame(), href, signal);

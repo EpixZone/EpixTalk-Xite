@@ -28,8 +28,8 @@ Epix Talk saves both forms as the portable file link. Markdown
 links and image syntax also work. Code samples stay as text.
 
 Choose **Preview file** to request access. EpixNet manages the read
-permission for that whole Lockr. Opening the discussion makes no request
-to the linked Lockr. After approval the viewer reads the signed manifest,
+permission for that whole Lockr. Opening the discussion does not contact
+remote peers for the linked file. After approval the viewer reads the signed manifest,
 the catalog and only the selected public file's chunks. Close the preview
 to stop new reads. Choose **Open in Lockr** to unlock encrypted files or
 open other formats. Epix Talk never asks for a Lockr key.
@@ -40,11 +40,12 @@ the viewer can buffer up to 16 MiB in memory. PDFs render page by page
 with a local PDF.js worker and range reads. HTML and SVG stay out of
 the viewer.
 
-The optional [EpixFiles viewer](https://github.com/EpixZone/epixframe) also
-supports signed images, audio, video and PDFs from other Xites. The
-viewer asks for access before reading a non-profile file. Only the
-configured xID photo slot loads automatically. See `js/utils/SharedFiles.js`
-for the integration.
+The [EpixFiles viewer](https://github.com/EpixZone/epixframe) also supports
+signed media from other Xites. Visible previews reopen when the read grant,
+file and any required viewer are already on the node. Missing files stay
+behind **Preview file**. Reopening never downloads missing content or asks
+for access. Only the configured xID photo slot can load without a grant.
+See `js/utils/SharedFiles.js` for the integration.
 
 Include `js/lib/epix-files.js`, `js/utils/SharedFiles.js` and
 `lockr-worker.js` when signing a release. Keep the worker local so it
