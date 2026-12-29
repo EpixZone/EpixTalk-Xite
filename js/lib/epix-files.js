@@ -493,11 +493,14 @@ SOFTWARE.
   }
 
   // Controls bind to the same media element that owns the verified stream.
+  // Both arrows wrap the same centered digits. Leave the top arc clear
+  // for the arrowhead, including its stroke and rounded ends.
+  const ten = "M8 12L9.75 10.75V16.75 M12.5 12.5a1.75 1.75 0 0 1 3.5 0V15a1.75 1.75 0 0 1-3.5 0Z";
   const icons = {
     play: "M7 4 20 12 7 20Z",
     pause: "M6 5H10V19H6ZM14 5H18V19H14Z",
-    back: "M8 2 4 6 8 10M4 6H14A8 8 0 1 1 5.9 16 M9 13l1-1v5 M14 12h1q1 0 1 1v3q0 1-1 1h-1q-1 0-1-1v-3q0-1 1-1",
-    forward: "M16 2 20 6 16 10M20 6H10A8 8 0 1 0 18.1 16 M9 13l1-1v5 M14 12h1q1 0 1 1v3q0 1-1 1h-1q-1 0-1-1v-3q0-1 1-1",
+    back: "M13.5 1.5L10 4.5 13.5 7.5 M10 4.5H12A9 9 0 1 1 4.21 9 " + ten,
+    forward: "M10.5 1.5L14 4.5 10.5 7.5 M14 4.5H12A9 9 0 1 0 19.79 9 " + ten,
     sound: "M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 5Q26 12 19 19",
     muted: "M3 9H7L12 5V19L7 15H3ZM16 10 21 15M21 10 16 15",
     full: "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
