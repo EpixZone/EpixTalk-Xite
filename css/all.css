@@ -1295,6 +1295,12 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
   white-space: normal; overflow-wrap: anywhere; direction: ltr; cursor: text
 }
 .lockr-header .lockr-link { padding-top: 8px; border-top: 1px solid var(--epix-border,#8193a154); font-weight: 600 }
+.lockr-menu button.lockr-thumbnail-toggle {
+  justify-self: start; padding: 4px 0; background: transparent; border: 0; cursor: pointer;
+  color: var(--epix-link,inherit); font: 600 13px/1.5 system-ui,sans-serif
+}
+.lockr-menu button.lockr-thumbnail-toggle:hover { text-decoration: underline }
+.lockr-viewer img.lockr-thumbnail { max-width: min(100%,320px); max-height: min(45vh,240px); border-radius: 6px }
 .lockr-link, .lockr-viewer .pdf-controls, .lockr-status { font-size: 13px; line-height: 1.5 }
 .lockr-status { color: var(--epix-text-mid, inherit) }
 .lockr-status:empty, .lockr-viewer:empty { display: none }

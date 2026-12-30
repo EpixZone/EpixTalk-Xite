@@ -21,6 +21,11 @@ destination in Lockr and review the file permissions before uploading.
 When the links appear, review the draft before posting the topic or comment.
 Cancel a pending attachment to keep editing without it.
 
+Thumbnail creation is off by default. In **Review attachments**, check
+**Create thumbnails for these images and videos** for this batch only.
+For a shared public file, choose **…** then **Show thumbnail** to view
+the small image or video poster. Unlock private thumbnails in Lockr.
+
 Paste a copied xID picture address into a topic or comment. Epix Talk
 converts the local address to an
 `epix://<address>/data/users/<name>.epix/avatar.png?sha512=<digest>`

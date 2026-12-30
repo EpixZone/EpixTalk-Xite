@@ -161,6 +161,80 @@ SOFTWARE.
     }
   }
 
+  const maxBytes = 48 * 1024;
+  const maxSide = 480;
+
+  // The thumbnail is optional. Ignore a bad pointer so it cannot break the
+  // normal file reader. Only an ID may select the separate public object.
+  function thumbnailInfo(entry, type) {
+    const info = entry.thumbnail;
+    if (!info || typeof info !== "object" || Object.keys(info).length !== 3) return;
+    if (!type.startsWith("image/") && !type.startsWith("video/")) return;
+    const {id, sha512, size} = info;
+    if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || id === entry.id || id === entry.object) return;
+    if (typeof sha512 !== "string" || !/^[a-f0-9]{64}$/.test(sha512)) return;
+    if (Number.isInteger(size) && size > 0 && size <= maxBytes) return {id, sha512, size};
+  }
+
+  const word = (bytes, at) => bytes[at] * 256 + bytes[at + 1];
+
+  function check$1(ok) {
+    if (!ok) throw new Error("Invalid JPEG thumbnail.");
+  }
+
+  // JPEG scan data escapes literal FF bytes and may include restart markers.
+  // Stop at the next real marker, including another scan in a progressive JPEG.
+  function scanEnd(bytes, start) {
+    let pos = bytes.indexOf(255, start);
+    while (pos !== -1) {
+      const code = bytes[pos + 1];
+      if (code !== 0 && (code < 0xd0 || code > 0xd7)) break;
+      pos = bytes.indexOf(255, pos + 2);
+    }
+    check$1(pos > start);
+    return pos;
+  }
+
+  function frame(bytes, at, size) {
+    const height = word(bytes, at + 5);
+    const width = word(bytes, at + 7);
+    const count = bytes[at + 9];
+    check$1(width > 0 && width <= maxSide && height > 0 && height <= maxSide);
+    check$1(bytes[at + 4] === 8 && (count === 1 || count === 3) && size === 8 + count * 3);
+    return count;
+  }
+
+  function segmentEnd(bytes, at, state) {
+    const marker = bytes[at + 1];
+    const size = word(bytes, at + 2);
+    const end = at + 2 + size;
+    check$1(bytes[at] === 255 && size > 2 && end <= bytes.length - 2);
+    if (marker === 0xc0 || marker === 0xc2) {
+      check$1(!state.channels);
+      state.channels = frame(bytes, at, size);
+    } else if (marker === 0xda) {
+      const count = bytes[at + 4];
+      check$1(count > 0 && count <= state.channels && size === 6 + count * 2);
+      state.scanned = true;
+      return scanEnd(bytes, end);
+    } else {
+      // Only quantization and Huffman tables and restart intervals. Reject
+      // comments and APP metadata such as EXIF, including GPS coordinates.
+      check$1(marker === 0xdb || marker === 0xc4 || marker === 0xdd);
+    }
+    return end;
+  }
+
+  // Check dimensions and marker structure before invoking the browser decoder.
+  function checkJpeg(bytes) {
+    check$1(bytes instanceof Uint8Array && bytes.length <= maxBytes);
+    check$1(word(bytes, 0) === 0xffd8 && word(bytes, bytes.length - 2) === 0xffd9);
+    const state = {channels: 0, scanned: false};
+    let at = 2;
+    while (at < bytes.length - 2) at = segmentEnd(bytes, at, state);
+    check$1(state.scanned && at === bytes.length - 2);
+  }
+
   // The reader accepts signed public slots and digest-pinned Xite assets.
   // Lockr links resolve either a named public file or legacy numbered objects.
   const MiB = 1024 * 1024;
@@ -291,9 +365,13 @@ SOFTWARE.
     check(typeof object === "string" && fileId.test(object));
     const type = mediaType(entry);
     check(type, "No inline preview for this format. Open the file in Lockr.");
+    const details = {name: entry.name, size: entry.size, type};
+    const thumbnail = thumbnailInfo(entry, type);
+    if (thumbnail) details.thumbnail = thumbnail;
     if (Object.hasOwn(entry, "layout")) {
       check(!Object.hasOwn(entry, "path") && isHash(entry.sha512));
-      const details = {name: entry.name, size: entry.size, type, layout: entry.layout, sha512: entry.sha512};
+      details.layout = entry.layout;
+      details.sha512 = entry.sha512;
       if (entry.layout === 4) return {...details, object};
       const dot = entry.name.lastIndexOf(".");
       check(entry.layout === 3 && !Object.hasOwn(entry, "object") && dot > 0 &&
@@ -301,7 +379,7 @@ SOFTWARE.
       return {...details, folder: entry.folder};
     }
     check(Math.ceil(entry.size / MiB) <= legacyParts);
-    return { name: entry.name, size: entry.size, object, type };
+    return {...details, object};
   }
 
   function segment(name) {
@@ -315,10 +393,12 @@ SOFTWARE.
 
   // Build the path only from signed folder IDs and single names. The root
   // must delegate this exact directory to its own child manifest.
+  function objectPath(root, id) {
+    return directChild(root, "data/public/objects/" + id.slice(0, 2) + "/", id + ".bin");
+  }
+
   function publicPath(root, folders, entry) {
-    if (entry.layout === 4) {
-      return directChild(root, "data/public/objects/" + entry.object.slice(0, 2) + "/", entry.object + ".bin");
-    }
+    if (entry.layout === 4) return objectPath(root, entry.object);
     check(Array.isArray(folders) && folders.length <= 100_000);
     const index = new Map();
     for (const folder of folders) {
@@ -356,7 +436,7 @@ SOFTWARE.
     const bytes = new TextEncoder().encode(raw);
     check(bytes.length <= limit && await digest(bytes) === pageHash, "Folder changed. Reopen the preview.");
     const page = JSON.parse(raw);
-    check(page?.address === address && page.inner_path === manifest);
+    check(page?.address === address && page.inner_path === manifest && !page.files?.[filename]);
     const entry = declaration(page.files_optional?.[filename]);
     check(entry.size === details.size && entry.sha512 === details.sha512);
   }
@@ -556,9 +636,7 @@ SOFTWARE.
     return pendingInfo.get(frame);
   }
 
-  async function openFile(links, frame, href, signal, localOnly, onMedia, onDetails) {
-    const link = parseFile(links, href);
-    check(link, "Invalid shared file link.");
+  async function access(link, frame, signal, localOnly) {
     signal.throwIfAborted();
 
     if (localOnly) {
@@ -576,6 +654,14 @@ SOFTWARE.
       signal.throwIfAborted();
       return result;
     }
+    return request;
+  }
+
+  async function openFile(links, frame, href, signal, localOnly, onMedia, onDetails) {
+    const link = parseFile(links, href);
+    check(link, "Invalid shared file link.");
+    const request = await access(link, frame, signal, localOnly);
+    signal.throwIfAborted();
     const file = link.directory
       ? await openSlot(link, href, frame, signal, localOnly, onMedia, request)
       : await openManifest(link, request, signal, localOnly, onMedia, onDetails);
@@ -636,17 +722,15 @@ SOFTWARE.
     return buffered(link.filename, bytes, signal, transfer, downloads);
   }
 
-  async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
+  async function manifest(link, request, localOnly) {
     const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
     check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
     const root = JSON.parse(raw);
     check(root?.address === link.address);
-    if (link.watch) {
-      const details = await watchAsset(root, link.watch, request, localOnly);
-      if (onDetails?.(details) === false) return null;
-      return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
-    }
-    if (link.path) return openPinnedAsset(root, link, request, signal, localOnly, onMedia);
+    return root;
+  }
+
+  async function lockrFile(root, link, request, signal, localOnly) {
     const info = declaration(root.files?.[catalogPath], 8 * MiB);
     const catalog = await verified(request, catalogPath, info, false, localOnly);
     signal.throwIfAborted();
@@ -655,6 +739,37 @@ SOFTWARE.
       ? await indexedFile(link.id, root.files_optional, request, signal, localOnly, catalog.pages)
       : selected(catalog, link.id);
     const target = details.layout ? publicPath(root, catalog.folders ?? [], details) : null;
+    return {details, target};
+  }
+
+  // A thumbnail is always a separate optional object. Never enter the
+  // original file reader, even if the thumbnail is missing or malformed.
+  async function openThumbnail(links, frame, href, signal) {
+    const link = parseFile(links, href);
+    check(link?.id, "Expected a Lockr file link.");
+    const request = await access(link, frame, signal, false);
+    const root = await manifest(link, request, false);
+    const {details, target} = await lockrFile(root, link, request, signal, false);
+    const info = details.thumbnail;
+    check(info, "No public thumbnail is available.");
+    const preview = objectPath(root, info.id);
+    check(preview.path !== target?.path);
+    await verifyPage(preview, info, request, false);
+    const bytes = await verified(request, preview.path, info, true, false);
+    signal.throwIfAborted();
+    checkJpeg(bytes);
+    return {blob: new Blob([bytes], {type: "image/jpeg"}), sha512: info.sha512};
+  }
+
+  async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
+    const root = await manifest(link, request, localOnly);
+    if (link.watch) {
+      const details = await watchAsset(root, link.watch, request, localOnly);
+      if (onDetails?.(details) === false) return null;
+      return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
+    }
+    if (link.path) return openPinnedAsset(root, link, request, signal, localOnly, onMedia);
+    const {details, target} = await lockrFile(root, link, request, signal, localOnly);
     // A card can switch to Download without even looking up local chunks.
     if (onDetails?.(details) === false) return null;
     if (target) return publicReader(details, target, request, signal, localOnly, onMedia);
@@ -2192,11 +2307,14 @@ SOFTWARE.
       show(false);
       more.focus({preventScroll: true});
     });
-    return {options, name, hide: () => show(false)};
+    return {options, menu, name, hide: () => show(false)};
   }
 
   function describe(view, file, filenameHint) {
     view.kind = file.id && !file.name && filenameHint ? fileKind({name: filenameHint}) : fileKind(file);
+    // Before a grant the card may only have an opaque ID. Never look up
+    // metadata just to decide whether to offer the menu action.
+    view.canThumbnail = file.id ? ["file", "image", "video"].includes(view.kind) : !!file.thumbnail;
     view.type.replaceChildren(fileIcon(view.kind));
     const name = file.name || file.filename;
     if (name) {
@@ -2209,6 +2327,14 @@ SOFTWARE.
     view.viewer.replaceChildren();
     view.source.hide();
     view.downloads = null;
+    view.poster = null;
+    view.loadingThumbnail = false;
+    if (view.canThumbnail) {
+      view.thumbnail.textContent = "Show thumbnail";
+      view.source.menu.append(view.thumbnail);
+    } else {
+      view.thumbnail?.remove();
+    }
     view.button.setAttribute("aria-expanded", "false");
     const archive = view.kind === "archive";
     const label = archive ? "Download" : "Show";
@@ -2219,12 +2345,19 @@ SOFTWARE.
   }
 
   function expand(view) {
+    view.thumbnail?.remove();
     let action = view.kind === "archive" ? "Cancel download" : "Close preview";
     if (view.downloads?.length) action = "Close preview and remove local download";
     view.button.setAttribute("aria-expanded", "true");
     view.button.setAttribute("aria-label", action);
     view.button.title = action;
     view.button.textContent = "";
+  }
+
+  function imageUrl(blob, signal) {
+    const url = URL.createObjectURL(blob);
+    signal.addEventListener("abort", () => URL.revokeObjectURL(url), {once: true});
+    return url;
   }
 
   // The node owns confirmation and checks the signed revision again. Never
@@ -2320,6 +2453,11 @@ SOFTWARE.
       const viewer = element("span", "lockr-viewer");
       panel.append(header, status, viewer);
       const view = {panel, type, title, button, status, viewer, href, source, custom, address: file.address};
+      if (file.id) {
+        view.thumbnail = element("button", "lockr-thumbnail-toggle");
+        view.thumbnail.type = "button";
+        view.thumbnail.addEventListener("click", () => toggleThumbnail(view));
+      }
       // A Markdown link title can suggest the initial icon and action. The
       // signed catalog still decides what a click can display or download.
       describe(view, file, filenameHint);
@@ -2362,6 +2500,7 @@ SOFTWARE.
       if (!view.panel.isConnected || view.button.disabled) return;
       const expanded = view.button.getAttribute("aria-expanded") === "true";
       const downloads = view.downloads;
+      const poster = view.poster;
       stop(view);
       view.source.hide();
       // Only the explicit close button requests removal. Navigation, errors,
@@ -2372,10 +2511,43 @@ SOFTWARE.
       }
       if (manual) stop(manual);
       manual = view;
-      void open(view, false);
+      void open(view, false, poster);
     }
 
-    async function open(view, localOnly) {
+    async function toggleThumbnail(view) {
+      if (!view.panel.isConnected || view.button.getAttribute("aria-expanded") === "true") return;
+      unwatch(view);
+      const hide = view.loadingThumbnail || view.poster;
+      stop(view);
+      view.source.hide();
+      view.button.focus({preventScroll: true});
+      if (hide) return;
+      const signal = start(view);
+      view.loadingThumbnail = true;
+      view.thumbnail.textContent = "Cancel thumbnail";
+      view.status.textContent = "Loading thumbnail…";
+      try {
+        const poster = await files.thumbnail(view.href, signal);
+        signal.throwIfAborted();
+        const image = element("img", "lockr-thumbnail");
+        image.alt = "Thumbnail of " + view.title.textContent;
+        image.src = imageUrl(poster.blob, signal);
+        await image.decode();
+        signal.throwIfAborted();
+        view.viewer.replaceChildren(image);
+        view.status.textContent = "";
+        view.poster = poster;
+        view.loadingThumbnail = false;
+        view.thumbnail.textContent = "Hide thumbnail";
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof EncryptedFile) view.canThumbnail = false;
+        stop(view);
+        view.status.textContent = "No public thumbnail is available. You can still open the file.";
+      }
+    }
+
+    async function open(view, localOnly, poster) {
       const signal = start(view);
       const downloading = !localOnly && view.kind === "archive";
       if (!localOnly) {
@@ -2384,6 +2556,7 @@ SOFTWARE.
       }
       function fail(error) {
         if (signal.aborted) return;
+        if (error instanceof EncryptedFile) view.canThumbnail = false;
         stop(view);
         // Missing bytes, a revoked grant or a missing viewer leave the ordinary
         // preview action in place. Only a user action may prompt or download.
@@ -2403,10 +2576,12 @@ SOFTWARE.
           expand(view);
           view.status.textContent = "";
           player = mountPlayback(view.viewer, type, transfer);
+          if (poster && type.startsWith("video/")) player.poster = imageUrl(poster.blob, signal);
         }, details => {
           // Opaque Lockr links reveal their type only after catalog verification.
           // An explicit Download is required even when all bytes are cached.
           describe(view, details);
+          if (poster?.sha512 !== details.thumbnail?.sha512) poster = null;
           return downloading === (view.kind === "archive");
         });
         signal.throwIfAborted();
@@ -2503,6 +2678,9 @@ SOFTWARE.
       },
       openLocal(href, signal = new AbortController().signal) {
         return openFile(links, getFrame(), href, signal, true);
+      },
+      thumbnail(href, signal = new AbortController().signal) {
+        return openThumbnail(links, getFrame(), href, signal);
       },
       open(href, signal = new AbortController().signal) {
         return openFile(links, getFrame(), href, signal, false);
