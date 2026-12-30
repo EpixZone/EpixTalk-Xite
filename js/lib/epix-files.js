@@ -169,7 +169,11 @@ SOFTWARE.
   const catalogPath = "data/catalog.json";
   const fileId = /^[a-f0-9]{32}$/;
   const isHash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-  const passiveFile = /\.(png|jpe?g|webp|avif|gif|bmp|tiff?|ico|heic|heif|mp3|m4a|aac|ogg|oga|opus|wav|flac|webm|mp4|m4v|mov|ogv|mkv|avi|pdf|zip|7z|tar|gz|bz2|xz|rar|txt|md|csv|tsv|bin)$/i;
+  const passiveExtensions = new Set([
+    "png", "jpg", "jpeg", "webp", "avif", "gif", "bmp", "tif", "tiff", "ico", "heic", "heif",
+    "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "webm", "mp4", "m4v", "mov",
+    "ogv", "mkv", "avi", "pdf", "zip", "7z", "tar", "gz", "bz2", "xz", "rar", "txt", "md", "csv", "tsv", "bin"
+  ]);
   const zipType = "application/zip";
   const extensions = new Map(Object.entries({
     webm: "video/webm", mp4: "video/mp4", m4v: "video/mp4", ogv: "video/ogg", mov: "video/quicktime",
@@ -291,7 +295,9 @@ SOFTWARE.
       check(!Object.hasOwn(entry, "path") && isHash(entry.sha512));
       const details = {name: entry.name, size: entry.size, type, layout: entry.layout, sha512: entry.sha512};
       if (entry.layout === 4) return {...details, object};
-      check(entry.layout === 3 && !Object.hasOwn(entry, "object") && passiveFile.test(entry.name));
+      const dot = entry.name.lastIndexOf(".");
+      check(entry.layout === 3 && !Object.hasOwn(entry, "object") && dot > 0 &&
+        passiveExtensions.has(entry.name.slice(dot + 1).toLowerCase()));
       return {...details, folder: entry.folder};
     }
     check(Math.ceil(entry.size / MiB) <= legacyParts);
@@ -299,7 +305,7 @@ SOFTWARE.
   }
 
   function segment(name) {
-    check(typeof name === "string" && name && name === name.trim() &&
+    check(typeof name === "string" && name.length > 0 && name === name.trim() &&
       !name.startsWith(".") && !name.endsWith(".") && !/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(name));
     check(name.toLowerCase() !== "content.json");
     check(!/^(?:con|prn|aux|nul|conin\$|conout\$|git~1|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name));
@@ -613,6 +619,23 @@ SOFTWARE.
     return {name, type, size: info.size, sha512: info.sha512, path};
   }
 
+  async function openPinnedAsset(root, link, request, signal, localOnly, onMedia) {
+    const fixed = root.files?.[link.path];
+    const info = declaration(fixed ?? root.files_optional?.[link.path], fixed ? 16 * MiB : Number.MAX_SAFE_INTEGER);
+    check(info.sha512 === link.sha512, "The shared revision is unavailable.");
+    const type = mediaType({name: link.filename});
+    if (!fixed && (info.size > 16 * MiB || isHash(info.b3))) {
+      const details = {name: link.filename, size: info.size, sha512: info.sha512, type};
+      return publicReader(details, link, request, signal, localOnly, onMedia);
+    }
+    const transfer = monitor(onMedia, type, {size: info.size, path: link.path, request, signal});
+    transfer?.begin(0);
+    const bytes = await verified(request, link.path, info, true, localOnly);
+    signal.throwIfAborted();
+    const downloads = fixed ? [] : [{path: link.path, sha512: info.sha512}];
+    return buffered(link.filename, bytes, signal, transfer, downloads);
+  }
+
   async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
     const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
     check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
@@ -623,22 +646,7 @@ SOFTWARE.
       if (onDetails?.(details) === false) return null;
       return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
     }
-    if (link.path) {
-      const fixed = root.files?.[link.path];
-      const info = declaration(fixed ?? root.files_optional?.[link.path], fixed ? 16 * MiB : Number.MAX_SAFE_INTEGER);
-      check(info.sha512 === link.sha512, "The shared revision is unavailable.");
-      const type = mediaType({name: link.filename});
-      if (!fixed && (info.size > 16 * MiB || isHash(info.b3))) {
-        const details = {name: link.filename, size: info.size, sha512: info.sha512, type};
-        return publicReader(details, link, request, signal, localOnly, onMedia);
-      }
-      const transfer = monitor(onMedia, type, {size: info.size, path: link.path, request, signal});
-      transfer?.begin(0);
-      const bytes = await verified(request, link.path, info, true, localOnly);
-      signal.throwIfAborted();
-      const downloads = root.files?.[link.path] ? [] : [{path: link.path, sha512: info.sha512}];
-      return buffered(link.filename, bytes, signal, transfer, downloads);
-    }
+    if (link.path) return openPinnedAsset(root, link, request, signal, localOnly, onMedia);
     const info = declaration(root.files?.[catalogPath], 8 * MiB);
     const catalog = await verified(request, catalogPath, info, false, localOnly);
     signal.throwIfAborted();
@@ -813,14 +821,23 @@ SOFTWARE.
     });
   }
 
+  function downloadName(name) {
+    const safe = name.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}]/gu, "_").trim();
+    let start = 0, end = safe.length;
+    while (start < end && (safe[start] === "." || safe[start] === " ")) start++;
+    while (end > start && (safe[end - 1] === "." || safe[end - 1] === " ")) end--;
+    return safe.slice(start, end) || "download";
+  }
+
   // controlPage must install the signed worker only on this Xite's isolated
   // origin. The browser file picker is available in some top-level clients.
   async function saveFile({reader, name, controlPage, progress = () => {}}) {
     reader.signal.throwIfAborted();
     if (!Number.isSafeInteger(reader.size) || reader.size <= 0) throw new Error("Invalid file size.");
-    const filename = name.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}]/gu, "_").replace(/^\.+|[. ]+$/g, "").trim() || "download";
+    const filename = downloadName(name);
     if (reader.size <= 16 * step) return saveSmall(reader, filename, progress);
-    if (globalThis.top === globalThis && typeof globalThis.showSaveFilePicker === "function" &&
+    if (typeof window !== "undefined" && window.top === window.self &&
+        typeof globalThis.showSaveFilePicker === "function" &&
         globalThis.navigator?.userActivation?.isActive) {
       return saveToDisk(reader, filename, progress);
     }

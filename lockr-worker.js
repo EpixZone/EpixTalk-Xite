@@ -145,7 +145,7 @@ function registerSave(event) {
       },
       cancel() { finish("cancel"); }
     }, {highWaterMark: 0});
-    const safe = encodeURIComponent(name).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16));
+    const safe = encodeURIComponent(name).replace(/['()*]/g, c => "%" + c.codePointAt(0).toString(16));
     return new Response(stream, {headers: {
       "Content-Disposition": "attachment; filename*=UTF-8''" + safe,
       "Content-Type": "application/octet-stream",
