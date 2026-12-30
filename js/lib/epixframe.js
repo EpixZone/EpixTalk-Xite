@@ -43,6 +43,8 @@
   // Exclude wrapper capabilities even if the caller accepts the destination.
   function splitRef(ref) {
     if (typeof ref !== 'string' || ref.length > 2048) return null;
+    const watch = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/\?Watch\/[a-zA-Z0-9_-]{1,128})$/.exec(ref);
+    if (watch && validAddress(watch[1])) return { address: watch[1], path: watch[2] };
     const parts = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/[a-zA-Z0-9_.~/-]*(?:\?[a-zA-Z0-9_.~=&-]+)?)$/.exec(ref);
     if (!parts || !validAddress(parts[1])) return null;
     if (/\/{2}|\/\.\.?(?:[/?]|$)|[?&](?:ajax_key|wrapper_nonce|access_token|auth|token|session)=/i.test(parts[2])) return null;
@@ -821,6 +823,8 @@
       return this.cmd('fileGet', params);
     }
 
+    fileUpload(params) { return this.cmd('fileUpload', params); }
+    fileReadRange(params) { return this.cmd('fileReadRange', params); }
     fileWrite(path, content) { return this.cmd('fileWrite', [path, content]); }
     fileDelete(path) { return this.cmd('fileDelete', path); }
     fileList(path) { return this.cmd('fileList', path); }
@@ -871,8 +875,9 @@
       const request = {};
       this._watchRequests.set(args, request);
       void this.cmd('dbQuery', args, cb);
+      const entry = this._waitingCb[request.id];
       return () => {
-        if (request.id != null) delete this._waitingCb[request.id];
+        if (entry && this._waitingCb[request.id] === entry) delete this._waitingCb[request.id];
       };
     }
 
@@ -1299,11 +1304,22 @@
       }
     }
 
+    // The wrapper reserves IDs from 1,000,000 upward. Long transfers may
+    // wrap repeatedly while earlier requests are still awaiting a response.
+    _takeId() {
+      const last = 999999;
+      for (let tried = 0; tried < last; tried++) {
+        const id = this._nextId;
+        this._nextId = id === last ? 1 : id + 1;
+        if (!Object.hasOwn(this._waitingCb, id)) return id;
+      }
+      throw new Error('Too many outstanding EpixNet requests.');
+    }
+
     _send(message, cb, resolve, reject) {
       message.wrapper_nonce = this._wrapperNonce;
-      message.id = this._nextId;
-      this.next_message_id = this._nextId; // CoffeeScript compat
-      this._nextId++;
+      message.id = this._takeId();
+      this.next_message_id = message.id; // CoffeeScript compat
 
       this._postToWrapper(message);
 
@@ -1319,7 +1335,7 @@
 
     _sendRaw(message) {
       message.wrapper_nonce = this._wrapperNonce;
-      message.id = this._nextId++;
+      message.id = this._takeId();
       this._postToWrapper(message);
     }
 

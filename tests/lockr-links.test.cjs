@@ -49,6 +49,28 @@ test("only complete, validated photo and file slots can be converted", () => {
   ]) assert.equal(portableText(url), url);
 });
 
+test("film links keep their Watch route across paste, Markdown and the reader's port", () => {
+  const film = "epix1jaahfehr280m9uqlf44vtkrz9hjkvq8fewz68v/?Watch/a-is-for-atom";
+  const files = context.window.SharedFiles;
+  const ref = "epix://" + film;
+  assert.deepEqual(files.parse(ref), { address: film.split("/")[0], watch: "a-is-for-atom" });
+  for (const url of ["http://127.0.0.1:42230/" + film, "http://localhost:8123/" + film, ref]) {
+    assert.equal(files.portablePaste("[Film]()", 7, 7, url), ref);
+    assert.equal(portableText("Watch " + url + ".\n[Film](" + url + ")"), "Watch " + ref + ".\n[Film](" + ref + ")");
+  }
+  const reader = "http://localhost:42231";
+  assert.equal(context.window.EpixFrame.links.toLocal(ref, reader), reader + "/" + film);
+});
+
+test("only a complete film link becomes a preview", () => {
+  const url = "http://localhost:8123/epix1jaahfehr280m9uqlf44vtkrz9hjkvq8fewz68v/?Watch/";
+  for (const id of ["", "../film", "film/next", "film#comments", "film&token=private"]) {
+    assert.equal(portableText(url + id), url + id);
+    assert.equal(context.window.SharedFiles.accepts((url + id).replace("http://localhost:8123/", "epix://")), false);
+  }
+  assert.equal(portableText("`" + url + "film`"), "`" + url + "film`");
+});
+
 test("literal Markdown examples and text outside the pasted selection are preserved", () => {
   const code = ["`" + local + "`", "```js", local, "```", "~~~", local, "~~~", "    " + local].join("\n");
   assert.equal(portableText(code + "\n" + local), code + "\n" + photo);

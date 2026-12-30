@@ -2,7 +2,7 @@
 class Renderer extends marked.Renderer {
   image(href, title, text) {
     // Only the verified reader can turn a Lockr reference into an image.
-    if (SharedFiles.accepts(href)) {
+    if (SharedFiles.acceptsLink(href.replace(/&amp;/g, "&"))) {
       return `<a href="${href}">${text || href}</a>`;
     }
     // Sanitize: only allow http/https/data URIs, block javascript: etc.

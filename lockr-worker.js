@@ -87,12 +87,98 @@ async function respond(event, token) {
   return reply(header ? 206 : 200, stream);
 }
 
+// Downloads have their own route. The creating window supplies a one-use
+// capability and a private port. Navigations have no reliable clientId.
+// Do not expose this endpoint to fetch(), script loads or range replays.
+const pendingSaves = new Map();
+const SAVE_STEP = 1024 * 1024;
+
+function registerSave(event) {
+  const {channel, token, name, size} = event.data || {};
+  if (channel !== "epix-files/save/1" || event.source?.type !== "window" ||
+      event.origin !== new URL(self.registration.scope).origin) return;
+  const port = event.ports[0];
+  if (!port || typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token) ||
+      pendingSaves.has(token) || !Number.isSafeInteger(size) || size <= 0 ||
+      typeof name !== "string" || !name || name.length > 300 || /[\\/\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) return;
+
+  let output, cursor = 0, waiting = false, closed = false;
+  let timer = setTimeout(cancel, 30000);
+  function finish(result) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    pendingSaves.delete(token);
+    port.postMessage(result);
+    port.close();
+  }
+  function cancel() {
+    if (closed) return;
+    finish("cancel");
+    output?.error(new Error("Download interrupted."));
+  }
+  port.onmessageerror = cancel;
+  port.onmessage = ({data}) => {
+    if (closed) return;
+    if (!waiting || !(data instanceof Uint8Array) ||
+        data.length !== Math.min(size - cursor, SAVE_STEP)) return cancel();
+    clearTimeout(timer);
+    waiting = false;
+    cursor += data.length;
+    output.enqueue(data);
+    if (cursor === size) {
+      output.close();
+      finish("done");
+    }
+  };
+
+  pendingSaves.set(token, () => {
+    pendingSaves.delete(token);
+    const stream = new ReadableStream({
+      start(controller) { output = controller; },
+      pull() {
+        if (waiting || closed || cursor === size) return;
+        waiting = true;
+        clearTimeout(timer);
+        timer = setTimeout(cancel, 125000);
+        port.postMessage(cursor);
+      },
+      cancel() { finish("cancel"); }
+    }, {highWaterMark: 0});
+    const safe = encodeURIComponent(name).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16));
+    return new Response(stream, {headers: {
+      "Content-Disposition": "attachment; filename*=UTF-8''" + safe,
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(size),
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Content-Security-Policy": "default-src 'none'; sandbox"
+    }});
+  });
+  port.postMessage("ready");
+}
+
+function download(event, token) {
+  const {request} = event;
+  const start = pendingSaves.get(token);
+  if (request.method !== "GET" || request.mode !== "navigate" || request.destination !== "iframe" ||
+      request.headers.has("Range") || !start) return new Response(null, {status: 404});
+  return start();
+}
+
 if (typeof module !== "undefined") module.exports = { byteRange };
 else {
   self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
   self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
+  self.addEventListener("message", registerSave);
+  const save = new URL(".epix-save/", self.registration.scope).href;
   const prefix = new URL(".epix-preview/", self.registration.scope).href;
   self.addEventListener("fetch", event => {
+    if (event.request.url.startsWith(save)) {
+      event.respondWith(download(event, event.request.url.slice(save.length)));
+      return;
+    }
     if (!event.request.url.startsWith(prefix)) return;
     const token = event.request.url.slice(prefix.length);
     if (/^[0-9a-f]{32}$/.test(token)) event.respondWith(respond(event, token));

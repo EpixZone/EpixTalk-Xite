@@ -13,7 +13,7 @@ Decentralized forum with xID identity on [EpixNet](https://epixnet.io).
 - Newsfeed subscriptions
 - 10 language translations
 
-## Share a file from Epix Lockr
+## Share files and films
 
 Paste a copied xID picture address into a topic or comment. Epix Talk
 converts the local address to an
@@ -31,8 +31,9 @@ Choose **Show** to request access. EpixNet manages the read
 permission for that whole Lockr. Opening the discussion does not contact
 remote peers for the linked file. After approval the viewer reads the signed manifest,
 the catalog and only the selected public file's chunks. Close the preview
-to stop new reads. Choose **Open source lockr** to unlock encrypted files or
-open other formats. Epix Talk never asks for a Lockr key.
+to stop new reads. Choose **Open in Lockr** to unlock encrypted files.
+Epix Talk never asks for a Lockr key. Keep password links out of public
+posts and send the password separately.
 
 Images, audio and video use the browser's supported formats. Isolated
 EpixNet tabs stream ranges through a local service worker. Without one,
@@ -40,11 +41,17 @@ the viewer can buffer up to 16 MiB in memory. PDFs render page by page
 with a local PDF.js worker and range reads. HTML and SVG stay out of
 the viewer.
 
-The [EpixFiles viewer](https://github.com/EpixZone/epixframe) also supports
-signed media from other Xites. Visible previews reopen when the read grant,
-file and any required viewer are already on the node. Missing files stay
-behind **Show**. Reopening never downloads missing content or asks
-for access. Only the configured xID photo slot can load without a grant.
+Paste a DeFlix film link (`epix://<address>/?Watch/<id>`) or a signed
+media link from another Xite (`epix://<address>/<path>?sha512=<digest>`).
+You can also paste the local URL from your browser. Choose **Show** and
+approve the source Xite to start streaming. For a film link,
+**Open source Xite** takes you to the original film page.
+
+The [EpixFiles viewer](https://github.com/EpixZone/epixframe) reopens
+visible previews when the read grant, file and any required viewer are
+already on the node. Missing files stay behind **Show**. Reopening never
+downloads missing content or asks for access. Only the configured xID
+photo slot can load without a grant.
 See `js/utils/SharedFiles.js` for the integration.
 
 Choose **Show** for images, audio, video and PDFs. **Download** saves a ZIP

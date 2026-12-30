@@ -219,10 +219,10 @@ const fileId = "f".repeat(32);
 const lockrLink = "epix://" + lockrAddress + "/?file=" + fileId;
 const chunkPath = "data/objects/" + fileId + "/0.bin";
 
-async function serveLockr(frame, name, type, bytes, complete = true) {
+async function serveLockr(frame, name, type, bytes, complete = true, fields = {}) {
   const { createHash } = require("node:crypto");
   const info = data => ({ size: data.length, sha512: createHash("sha512").update(data).digest("hex").slice(0, 64) });
-  const file = { id: fileId, name, type, size: bytes.length };
+  const file = { id: fileId, name, type, size: bytes.length, ...fields };
   const catalog = JSON.stringify({ version: 1, files: [file] });
   const manifest = JSON.stringify({
     address: lockrAddress, files: { "data/catalog.json": info(Buffer.from(catalog)) }, files_optional: { [chunkPath]: info(bytes) }
@@ -358,6 +358,30 @@ test("pasted signed slot images outside the xID Lockr require a grant before any
   assert.deepEqual(nativeRequests, []);
 });
 
+test("film links in topics and comments open the same Watch page on the reader's node", async t => {
+  const {page, frame, reply} = await forum(t, "Topic:42_alice.epix", 375);
+  const film = "epix1jaahfehr280m9uqlf44vtkrz9hjkvq8fewz68v/?Watch/a-is-for-atom";
+  await page.evaluate(() => {
+    window.filmRequests = [];
+    window.addEventListener("message", ({data: {cmd, params}}) => {
+      if (cmd === "corsPermission" || params?.inner_path?.startsWith("cors-")) filmRequests.push([cmd, params]);
+    });
+  });
+  await reply("topic", [{...topic, body: "http://127.0.0.1:42230/" + film}]);
+  await reply("comments", [{...comment, body: "[Film](epix://" + film + ")"}]);
+  for (const section of [".topic-full", ".comments"]) {
+    const card = frame.locator(section + " .lockr-card");
+    assert.equal(await card.count(), 1);
+    assert.equal(await card.locator(".lockr-type svg").getAttribute("aria-label"), "Video");
+    assert.equal(await card.locator(".lockr-link").getAttribute("href"), "http://forum.test/" + film);
+  }
+  assert.deepEqual(await page.evaluate(() => filmRequests), []);
+  const card = frame.locator(".comments .lockr-card");
+  await card.locator(".lockr-toggle").click();
+  await card.getByText(/not granted/).waitFor();
+  assert.deepEqual(await page.evaluate(() => filmRequests), [["corsPermission", [film.split("/")[0]]]]);
+});
+
 test("signed file cards show the format and center the right action on desktop and mobile", async t => {
   const {page, frame, reply} = await forum(t, "Topic:42_alice.epix", 1200);
   const types = [["png", "Image"], ["mp3", "Audio"], ["webm", "Video"], ["pdf", "PDF"], ["zip", "ZIP archive"]];
@@ -405,6 +429,38 @@ test("a Lockr link opens the exact source file and a title cannot trigger an arc
   await image.getByRole("button", {name: "Download", exact: true}).waitFor();
   assert.equal(await image.locator(".lockr-title").innerText(), "Orbit image");
   assert.deepEqual(await frame.evaluate(() => fetches), ["content.json", "data/catalog.json"]);
+});
+
+test("an encrypted file offers Open in Lockr without reading the encrypted bytes", async t => {
+  const {frame, reply} = await forum(t, "Topic:42_alice.epix", 375);
+  await serveLockr(frame, "private.mp4", "video/mp4", Buffer.alloc(32), true, {envelope: {kind: "file-v2"}});
+  await frame.evaluate(() => { window.grant = true; });
+  await reply("topic", [{...topic, body: lockrLink}]);
+  await reply("comments", []);
+  const card = frame.locator(".topic-full .lockr-card");
+  await card.locator(".lockr-toggle").click();
+  const open = card.locator(".lockr-status a");
+  assert.equal(await open.innerText(), "Open in Lockr");
+  assert.equal(await open.getAttribute("href"), "http://forum.test/" + lockrAddress + "/?file=" + fileId);
+  assert.equal(await open.getAttribute("target"), "_top");
+  assert.equal(await card.locator("video, input").count(), 0);
+  assert.deepEqual(await frame.evaluate(() => fetches), ["content.json", "data/catalog.json"]);
+});
+
+test("password links stay navigable and keep the full token outside preview cards", async t => {
+  const {frame, reply} = await forum(t, "Topic:42_alice.epix", 375);
+  await serveLockr(frame, "private.mp4", "video/mp4", Buffer.alloc(32));
+  const link = lockrLink + "&share=v1." + Buffer.alloc(88, 251).toString("base64url");
+  const local = link.replace("epix://", "http://forum.test/");
+  await reply("topic", [{...topic, body: link}]);
+  const pasted = link.replace("epix://", "http://127.0.0.1:42230/");
+  await reply("comments", [{...comment, body: "[Open file](" + link + ")\n![Private](" + pasted + ")"}]);
+  const bodies = frame.locator(".topic-full .body, .comments .body");
+  assert.equal(await bodies.locator(".lockr-card, img").count(), 0);
+  const links = bodies.locator("a.lockr-link");
+  assert.deepEqual(await links.allTextContents(), ["Open password-protected file in Lockr", "Open file", "Private"]);
+  assert.deepEqual(await links.evaluateAll(items => items.map(link => link.href)), [local, local, local]);
+  assert.deepEqual(await frame.evaluate(() => requests), []);
 });
 
 test("a Lockr ZIP waits for an explicit Download after resolving an opaque link", async t => {
