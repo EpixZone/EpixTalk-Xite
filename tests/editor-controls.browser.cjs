@@ -426,3 +426,73 @@ test("topic, comment and inline saves normalize Lockr bodies and leave titles al
   assert.equal(result.body, result.portablePhoto);
   assert.equal(result.title, result.localPhoto);
 });
+
+test("a screenshot attaches to the comment draft before an explicit submit", async t => {
+  const page = await lockrComposer(t);
+  page.setDefaultTimeout(5000);
+  const link = "epix://epix1x8g58j92atv2qt8g3akakh6vufu95ps2v9vvfs/?file=" + "f".repeat(32);
+  await page.evaluate(() => {
+    $(".comment-new").show();
+    MarkdownEditor.initCommentEditor();
+    const cm = MarkdownEditor.editors.comment.codemirror;
+    cm.setValue("Draft");
+    cm.setCursor({line: 0, ch: 5});
+    cm.focus();
+    window.submitted = [];
+    User.requireXid = () => true;
+    Time.timestamp = () => 1;
+    User.createRecord = (_, record) => submitted.push(record.body);
+    TopicShow.follow = {feeds: {"Comments in this topic": [null, {hasClass: () => true}]}};
+    Page.openPicker = () => {
+      const {port1, port2} = new MessageChannel();
+      window.picker = port2;
+      port2.onmessage = ({data}) => {
+        if (data.type === "request") window.files = data.files.map(file => file.name);
+      };
+      port2.postMessage({type: "ready"});
+      return port1;
+    };
+  });
+  await page.evaluate(() => {
+    const cm = MarkdownEditor.editors.comment.codemirror;
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["png"], "screenshot.png", {type: "image/png"}));
+    clipboardData.setData("text/plain", "clipboard fallback");
+    cm.getInputField().dispatchEvent(new ClipboardEvent("paste", {clipboardData, bubbles: true, cancelable: true}));
+    TopicShow.submitComment();
+  });
+  await page.waitForFunction(() => window.files);
+  assert.deepEqual(await page.evaluate(() => files), ["screenshot.png"]);
+  assert.deepEqual(await page.evaluate(() => submitted), []);
+  await page.evaluate(link => picker.postMessage({type: "result", links: [link]}), link);
+  await page.waitForFunction(() => !SharedFiles.attachmentsPending(document));
+  assert.equal(await page.evaluate(() => $("#comment_body").val()), "Draft\n" + link);
+  assert.deepEqual(await page.evaluate(() => submitted), []);
+  await page.evaluate(() => TopicShow.submitComment());
+  assert.deepEqual(await page.evaluate(() => submitted), ["Draft\n" + link]);
+});
+
+test("canceling an inline edit invalidates a pending Lockr selection", async t => {
+  const page = await lockrComposer(t);
+  page.setDefaultTimeout(5000);
+  await page.evaluate(() => {
+    Page.openPicker = () => {
+      const {port1, port2} = new MessageChannel();
+      window.picker = port2;
+      port2.onmessage = ({data}) => { window.lastEvent = data.type; };
+      port2.postMessage({type: "ready"});
+      return port1;
+    };
+    $(".topic-full .body").data("editor").startEdit();
+  });
+  const field = page.locator(".topic-full textarea.editor");
+  await field.fill("Updated draft");
+  await page.locator(".topic-full .epix-attach").click();
+  await page.waitForFunction(() => window.lastEvent === "request");
+  await page.locator(".editbar .save").click();
+  assert.equal(await field.inputValue(), "Updated draft");
+  assert.equal(await page.evaluate(() => topic.body), "Original body");
+  await page.locator(".editbar .cancel").click();
+  await page.waitForFunction(() => window.lastEvent === "cancel");
+  assert.equal(await page.locator(".topic-full .epix-attach").count(), 0);
+});

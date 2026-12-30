@@ -661,6 +661,396 @@ SOFTWARE.
     return reader(details, root.files_optional, request, signal, localOnly, onMedia);
   }
 
+  // Keep editable text in the host. Neither a selection nor surrounding draft
+  // content needs to cross the picker port.
+  function codeMirror(editor, options) {
+    return options.getCodeMirror?.(editor) || editor._mdeInstance?.codemirror ||
+      editor.nextElementSibling?.CodeMirror ||
+      editor.closest(".EasyMDEContainer")?.querySelector(".CodeMirror")?.CodeMirror;
+  }
+
+  function writable(editor, options) {
+    if (!editor.isConnected || editor.disabled || editor.readOnly || editor.matches(":disabled")) return false;
+    const cm = codeMirror(editor, options);
+    if (cm) return !cm.getOption?.("readOnly");
+    return editor.isContentEditable || typeof editor.setRangeText === "function";
+  }
+
+  function captureCursor(editor, options) {
+    const cm = codeMirror(editor, options);
+    if (cm) return {value: cm.getValue(), index: cm.indexFromPos(cm.getCursor("to"))};
+    if (!editor.isContentEditable) return {value: editor.value, index: editor.selectionEnd};
+    const selection = editor.ownerDocument.getSelection();
+    if (!selection?.rangeCount || !editor.contains(selection.focusNode)) return {};
+    const range = selection.getRangeAt(0).cloneRange();
+    range.collapse(false);
+    return {range};
+  }
+
+  function insertRich(editor, cursor, text) {
+    const doc = editor.ownerDocument;
+    const selection = doc.getSelection();
+    const range = cursor.range || doc.createRange();
+    if (!cursor.range || !editor.contains(range.startContainer)) {
+      range.selectNodeContents(editor);
+      range.collapse(false);
+    }
+    const node = doc.createTextNode(" " + text.replaceAll("\n", " ") + " ");
+    range.insertNode(node);
+    range.setStartAfter(node);
+    range.collapse(true);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+
+  function insertPlain(editor, cm, cursor, text) {
+    const value = cm ? cm.getValue() : editor.value;
+    // The user can keep editing while a file uploads. In that case append
+    // at the current caret, without replacing any newly typed words.
+    const current = cm ? cm.indexFromPos(cm.getCursor("to")) : editor.selectionEnd;
+    const start = (value === cursor.value ? cursor.index : current) ?? value.length;
+    const prefix = start && !/\s/.test(value[start - 1]) ? "\n" : "";
+    const suffix = start < value.length && !/\s/.test(value[start]) ? "\n" : "";
+    const block = prefix + text + suffix;
+    if (cm) {
+      const at = cm.posFromIndex(start);
+      cm.replaceRange(block, at, at, "paste");
+      cm.save?.();
+    } else {
+      editor.setRangeText(block, start, start, "end");
+    }
+  }
+
+  function insertLinks(editor, options, links, cursor) {
+    if (!writable(editor, options)) return false;
+    const text = links.join("\n");
+    const cm = codeMirror(editor, options);
+    if (editor.isContentEditable && !cm) insertRich(editor, cursor, text);
+    else insertPlain(editor, cm, cursor, text);
+    editor.dispatchEvent(new Event("input", {bubbles: true}));
+    return true;
+  }
+
+  // Each batch stays in memory until a trusted picker returns stable links.
+  // A closed session can never deliver a late result to a different draft.
+  const batchSize = 100;
+  const blocked = "Allow pop-ups for EpixNet or open Lockr again.";
+  const unsupported = "Use an updated local EpixNet node to attach files.";
+
+  function references(links, validAddress) {
+    if (!Array.isArray(links) || !links.length || links.length > batchSize) return null;
+    for (const link of links) {
+      if (typeof link !== "string" || link.length > 120) return null;
+      const match = /^epix:\/\/(epix1[a-z0-9]{38,58})\/\?file=[a-f0-9]{32}$/.exec(link);
+      if (!match || !validAddress(match[1])) return null;
+    }
+    return links;
+  }
+
+  function createPicker({address, getFrame, validAddress, update, insert}) {
+    const queue = [];
+    let frame, port, ready = false, sent = false;
+    const expired = () => cancel("Connection changed. Reopen Lockr to attach files.");
+    const changed = (cmd, data) => {
+      if (cmd === "setSiteInfo" && data.params?.event?.[0] === "cert_changed") expired();
+    };
+
+    function display(status, percent) {
+      const waiting = queue.slice(1).reduce((n, batch) => n + batch.files.length, 0);
+      update({status, percent, waiting, busy: queue.length > 0, connected: !!port});
+    }
+
+    function disconnect(type) {
+      if (!port) return;
+      frame.off?.("closeWebsocket", expired);
+      frame.off?.("request", changed);
+      port.onmessage = port.onmessageerror = port.onclose = null;
+      if (type) port.postMessage({type});
+      port.close();
+      frame = port = null;
+      ready = sent = false;
+    }
+
+    function cancel(message = "") {
+      disconnect("cancel");
+      queue.length = 0;
+      display(message);
+    }
+
+    function retry(message) {
+      disconnect("cancel");
+      display(message);
+    }
+
+    function request() {
+      if (!ready || sent || !queue.length) return;
+      const {files} = queue[0];
+      sent = true;
+      display(files.length ? "Check the destination in Lockr." : "Choose files in Lockr.");
+      try {
+        port.postMessage({type: "request", files});
+      } catch {
+        retry("Could not send the selected files. Try again.");
+      }
+    }
+
+    function finish(data) {
+      const links = references(data.links, validAddress);
+      if (!links) return cancel("Lockr returned an invalid link. Nothing was attached.");
+      const batch = queue.shift();
+      sent = false;
+      if (data.keepOpen !== true) disconnect("done");
+      try {
+        if (!insert(links, batch.cursor)) return cancel("Draft changed. Reopen Lockr to select the files.");
+      } catch {
+        return cancel("Could not insert links. Select the saved files in Lockr again.");
+      }
+      if (queue.length) {
+        if (!port) return display("Open Lockr for the next batch.");
+        return request();
+      }
+      const label = links.length === 1 ? "1 file attached." : links.length + " files attached.";
+      display(label + (port ? " Automatic uploads on for this draft." : ""));
+    }
+
+    function receive({data}) {
+      if (data?.type === "cancel") return cancel();
+      if (data?.type === "unavailable") return retry(blocked);
+      if (data?.type === "ready" && !ready) {
+        ready = true;
+        request();
+        return;
+      }
+      if (!sent) return;
+      if (data?.type === "result") return finish(data);
+      if (data?.type !== "progress") return;
+      const {done, total} = data;
+      if (Number.isFinite(done) && Number.isFinite(total) && done >= 0 && total > 0 && done <= total) {
+        const percent = Math.floor(100 * (done / total));
+        display(percent === 100 ? "Finishing in Lockr…" : "Uploading · " + percent + "%", percent);
+      }
+    }
+
+    function connect() {
+      frame = getFrame();
+      if (typeof frame?.openPicker !== "function") return retry(unsupported);
+      try {
+        // Keep the top-level user activation. Do not await any commands here.
+        port = frame.openPicker(address);
+        const current = port;
+        port.onmessage = event => {
+          if (current === port) receive(event);
+        };
+        port.onclose = () => cancel();
+        port.onmessageerror = () => retry("Could not read the picker response.");
+        frame.on?.("closeWebsocket", expired);
+        frame.on?.("request", changed);
+        display("Opening Lockr…");
+      } catch (error) {
+        retry(error?.message || blocked);
+      }
+    }
+
+    function add(files, cursor) {
+      if (!files.length && queue.length) {
+        if (!port) return connect();
+        return port.postMessage({type: "focus"});
+      }
+      if (files.some(file => file.size === 0)) return display("Choose nonempty files to attach.");
+      for (let i = 0; i < files.length; i += batchSize) {
+        queue.push({files: files.slice(i, i + batchSize), cursor});
+      }
+      if (!files.length) queue.push({files, cursor});
+      if (!port) return connect();
+      if (!files.length) port.postMessage({type: "focus"});
+      if (sent) display("Waiting for Lockr…");
+      else request();
+    }
+
+    return {add, cancel, pending: () => queue.length > 0};
+  }
+
+  function toolbar(doc) {
+    const bar = doc.createElement("span");
+    bar.className = "epix-attachments";
+    function action(label, name) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "epix-" + name;
+      button.textContent = label;
+      bar.append(button);
+      return button;
+    }
+    const attach = action("Attach from Lockr", "attach");
+    attach.title = "Choose files, upload to Lockr or paste a file in the editor";
+    const svg = "http://www.w3.org/2000/svg";
+    const icon = doc.createElementNS(svg, "svg");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    const path = doc.createElementNS(svg, "path");
+    path.setAttribute("d", "M20 11 11 20a6 6 0 0 1-8.5-8.5L12 2a4 4 0 0 1 5.7 5.7l-9.5 9.5a2 2 0 0 1-2.8-2.8l8.5-8.5");
+    icon.append(path);
+    attach.prepend(icon);
+    const status = doc.createElement("span");
+    status.setAttribute("role", "status");
+    const progress = doc.createElement("progress");
+    progress.setAttribute("aria-label", "Uploading to Lockr");
+    progress.max = 100;
+    progress.hidden = true;
+    bar.append(progress, status);
+    const cancel = action("Cancel", "attach-cancel");
+    cancel.hidden = true;
+    return {bar, attach, status, progress, cancel};
+  }
+
+  function paint(ui, {status, percent, busy, connected, waiting}) {
+    const {attach, cancel, progress} = ui;
+    let label = "Attach from Lockr";
+    if (busy) label = connected ? "View in Lockr" : "Retry";
+    attach.lastChild.textContent = label;
+    ui.status.textContent = status + (waiting ? " " + waiting + " queued." : "");
+    progress.hidden = percent === undefined;
+    if (!progress.hidden) progress.value = percent;
+    cancel.hidden = !busy && !connected;
+    cancel.textContent = busy ? "Cancel" : "Stop automatic uploads";
+  }
+
+  function getFiles(transfer) {
+    const files = Array.from(transfer?.files || []);
+    if (files.length) return files;
+    return Array.from(transfer?.items || []).filter(item => item.kind === "file")
+      .map(item => item.getAsFile()).filter(Boolean);
+  }
+
+  function bindEditor(editor, options) {
+    const ui = toolbar(editor.ownerDocument);
+    const picker = createPicker({
+      ...options,
+      update(state) {
+        paint(ui, state);
+        options.onBusy?.(editor, state.busy);
+      },
+      insert: (links, cursor) => insertLinks(editor, options, links, cursor)
+    });
+    function add(files) {
+      if (!writable(editor, options)) return;
+      picker.add(files, captureCursor(editor, options));
+    }
+    ui.attach.addEventListener("click", () => add([]));
+    ui.cancel.addEventListener("click", () => picker.cancel());
+    // Preserve the rich editor's insertion point while opening the picker.
+    ui.attach.addEventListener("mousedown", event => event.preventDefault());
+    let wrapper;
+    function mount() {
+      const next = codeMirror(editor, options)?.getWrapperElement?.();
+      if (ui.bar.isConnected && wrapper === next) return;
+      wrapper = next;
+      if (options.mount) options.mount(editor, ui.bar);
+      else (wrapper?.closest(".EasyMDEContainer") || wrapper || editor).after(ui.bar);
+    }
+    return {
+      ...picker, mount, add,
+      contains: node => editor.contains(node) || wrapper?.contains(node),
+      remove() { picker.cancel(); ui.bar.remove(); }
+    };
+  }
+
+  function observe$1(root, selector, options, editors) {
+    const installed = new Set();
+    function attach(editor) {
+      if (!editor.isConnected || !root.contains(editor) || editors.has(editor)) return;
+      const controller = bindEditor(editor, options);
+      editors.set(editor, controller);
+      installed.add(editor);
+      controller.mount();
+    }
+    function clear(editor) {
+      installed.delete(editor);
+      const controller = editors.get(editor);
+      editors.delete(editor);
+      controller.remove();
+    }
+    function scan(node) {
+      if (node.matches?.(selector)) attach(node);
+      node.querySelectorAll?.(selector).forEach(attach);
+    }
+    function scanAdded(record) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType === 1 && root.contains(node)) scan(node);
+      }
+    }
+    const observer = new MutationObserver(records => {
+      for (const editor of installed) {
+        if (!editor.isConnected || !root.contains(editor)) clear(editor);
+        else editors.get(editor).mount();
+      }
+      if (selector) records.forEach(scanAdded);
+      else attach(root);
+    });
+    observer.observe(root.ownerDocument || root, {childList: true, subtree: true});
+    if (selector) scan(root);
+    else attach(root);
+    return () => {
+      observer.disconnect();
+      for (const editor of installed) clear(editor);
+    };
+  }
+
+  function createAttachments(getFrame, links, defaultAddress) {
+    const editors = new Map();
+
+    function attachmentsPending(container) {
+      for (const [editor, controller] of editors) {
+        if (container?.contains(editor) && controller.pending()) return true;
+      }
+      return false;
+    }
+
+    function cancelAttachments(container) {
+      for (const [editor, controller] of editors) {
+        if (container?.contains(editor)) controller.cancel();
+      }
+    }
+
+    function installAttachments(root, selector, options = {}) {
+      const address = options.address || defaultAddress;
+      if (!links.validAddress(address)) throw new TypeError("Expected a trusted Lockr picker address.");
+      const owner = root.ownerDocument || root;
+      const controls = new AbortController();
+      const {signal} = controls;
+      const disconnect = observe$1(root, selector, {...options, validAddress: links.validAddress, address, getFrame}, editors);
+      function capture(event) {
+        if (event.defaultPrevented) return;
+        const transfer = event.clipboardData || event.dataTransfer;
+        const dragging = event.type === "dragover";
+        const files = dragging ? [] : getFiles(transfer);
+        if (!files.length && !(dragging && Array.from(transfer?.types || []).includes("Files"))) return;
+        for (const [editor, controller] of editors) {
+          if (!root.contains(editor) || !controller.contains(event.target)) continue;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (files.length) controller.add(files);
+          return;
+        }
+      }
+      for (const name of ["paste", "drop", "dragover"]) {
+        owner.addEventListener(name, capture, {capture: true, signal});
+      }
+      owner.addEventListener("submit", event => {
+        if (attachmentsPending(event.target)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      }, {capture: true, signal});
+      owner.addEventListener("reset", event => cancelAttachments(event.target), {signal});
+      const cancel = () => cancelAttachments(root);
+      owner.defaultView?.addEventListener("pagehide", cancel, {signal});
+      return () => { controls.abort(); disconnect(); };
+    }
+
+    return {installAttachments, attachmentsPending, cancelAttachments};
+  }
+
   // Walk back once, even for long runs of punctuation after a URL.
   function trimLinkPunctuation(token) {
     let end = token.length;
@@ -2118,7 +2508,8 @@ SOFTWARE.
         return openFile(links, getFrame(), href, signal, false);
       }
     };
-    return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links));
+    return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links),
+      createAttachments(getFrame, links, pdfViewer?.address));
   }
 
   exports.create = create;

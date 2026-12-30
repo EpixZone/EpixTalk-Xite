@@ -889,6 +889,11 @@ a.topic-search-button.nolink:active, a.topic-new-link.nolink:active {
 	opacity: 0.6; transition: opacity 0.2s; border: none; text-decoration: none; color: var(--epix-text-mid)
 }
 .editable-edit:hover { opacity: 1; border: none }
+/* The attachment controls belong above the inline editing backdrop. */
+textarea.editor + .epix-attachments {
+	position: relative; z-index: 900; background: var(--epix-surface);
+	border-radius: 8px; padding: 4px 8px;
+}
 .editor {
 	width: auto; display: block; overflow: hidden; resize: none; border: none; box-sizing: border-box;
 	z-index: 900; position: relative; max-height: none !important; white-space: pre-wrap !important;
@@ -1480,3 +1485,28 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
   .ep-transfer .ep-summary { font-size: 11px; text-wrap: balance }
 }
 /* End of shared media player */
+
+/* Lockr attachment controls */
+.epix-attachments {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px;
+  min-width: 0; margin: 6px 0 8px; font: inherit; font-size: 13px; line-height: 1.4;
+  color: var(--epix-text, inherit); text-align: left; white-space: normal;
+}
+.epix-attachments > button {
+  display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 6px 10px;
+  min-height: 32px; max-width: 100%; width: auto; height: auto; position: static;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 8px;
+  background: color-mix(in srgb, currentColor 4%, transparent); color: inherit;
+  box-shadow: none; cursor: pointer; text-transform: none; font: inherit; font-weight: 600;
+}
+.epix-attachments > button:hover { background: color-mix(in srgb, currentColor 10%, transparent) }
+.epix-attachments > button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }
+.epix-attachments > .epix-attach-cancel { text-decoration: underline; border-color: transparent; background: transparent }
+.epix-attachments > [hidden] { display: none }
+.epix-attachments .epix-attach svg {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.epix-attachments > [role=status] { overflow-wrap: anywhere }
+.epix-attachments > [role=status]:empty { display: none }
+.epix-attachments > progress { width: 92px; max-width: 100%; height: 6px; accent-color: #7566e6 }

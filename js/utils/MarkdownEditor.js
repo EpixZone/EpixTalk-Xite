@@ -75,7 +75,11 @@ function convertEditorPaste(cm, change) {
 }
 
 // Inline body edits and the plain textarea fallback do not use CodeMirror.
-SharedFiles.installPaste(document, "#topic_body, #comment_body, textarea.editor.body");
+const bodyEditors = "#topic_body, #comment_body, textarea.editor.body";
+SharedFiles.installPaste(document, bodyEditors);
+SharedFiles.installAttachments?.(document, bodyEditors, {
+  getCodeMirror: editor => editor._mdeInstance?.codemirror
+});
 
 // Create an EasyMDE instance for a textarea, hiding the old markdown-help
 // toggle since EasyMDE has its own built-in guide button.

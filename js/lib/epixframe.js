@@ -547,6 +547,7 @@
     _dbWatches = new Set();
     _watchRequests = new WeakMap();
     _socketClosed = false;
+    _xitePicker = false;
 
     constructor(url) {
       this.url = url || null;
@@ -691,6 +692,27 @@
 
     get isEmbedded() {
       return this._wrapperNonce !== null;
+    }
+
+    // Send the port directly to the authenticated wrapper. Files and
+    // replies belong to these two documents, never to a websocket command.
+    openPicker(address) {
+      if (!xiteLinks.validAddress(address)) throw new TypeError('Invalid picker address.');
+      if (!this._xitePicker || !this._wrapperNonce || this._wrapperOrigins?.length !== 1 ||
+          typeof MessageChannel !== 'function') {
+        throw new Error('Open this Xite on an updated local EpixNet node to attach files.');
+      }
+      const {port1, port2} = new MessageChannel();
+      try {
+        this._target.postMessage({
+          cmd: 'wrapperOpenPicker', wrapper_nonce: this._wrapperNonce, address
+        }, this._wrapperOrigins[0], [port2]);
+        return port1;
+      } catch (error) {
+        port1.close();
+        port2.close();
+        throw error;
+      }
     }
 
     // ---------------------------------------------------------------------------
@@ -1289,8 +1311,10 @@
       } else if (cmd === 'ping') {
         this.response(data.id, 'pong');
       } else if (cmd === 'wrapperOpenedWebsocket') {
+        this._xitePicker = data.xitePicker === true;
         this._onWrapperOpen();
       } else if (cmd === 'wrapperClosedWebsocket') {
+        this._xitePicker = false;
         this._socketClosed = true;
         for (const watch of this._dbWatches) watch.reset();
         this.onCloseWebsocket();

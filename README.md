@@ -15,6 +15,12 @@ Decentralized forum with xID identity on [EpixNet](https://epixnet.io).
 
 ## Share files and films
 
+Choose **Attach from Lockr** in the editor to select existing files. You
+can also drop files or paste a screenshot into the draft. Choose the
+destination in Lockr and review the file permissions before uploading.
+When the links appear, review the draft before posting the topic or comment.
+Cancel a pending attachment to keep editing without it.
+
 Paste a copied xID picture address into a topic or comment. Epix Talk
 converts the local address to an
 `epix://<address>/data/users/<name>.epix/avatar.png?sha512=<digest>`

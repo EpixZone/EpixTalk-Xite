@@ -776,6 +776,7 @@ class TopicList {
   }
 
   submitCreateTopic() {
+    if (window.SharedFiles?.attachmentsPending?.($("#topic_body")[0])) return false;
     if (!User.requireXid(() => this.submitCreateTopic())) {
       return false;
     }
@@ -804,6 +805,7 @@ class TopicList {
     User.createRecord("topics", topic, (res) => {
       $(".topic-new .button-submit").removeClass("loading");
       if (!res) return;
+      window.SharedFiles?.cancelAttachments?.($("#topic_body")[0]);
       $(".topic-new").slideUp();
       $(".topic-new-link").slideDown();
       var user_dir = Page.site_info.xid_directory || Page.site_info.auth_address;

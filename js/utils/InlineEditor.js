@@ -104,6 +104,7 @@ class InlineEditor {
     resetTransitions();
     active_editor = null;
     if (this.editor) {
+      window.SharedFiles?.cancelAttachments?.(this.editor[0]);
       this.editor.remove();
     }
     this.editor = null;
@@ -124,7 +125,7 @@ class InlineEditor {
   }
 
   saveEdit() {
-    if (!this.editor || this.saving) return false;
+    if (!this.editor || this.saving || window.SharedFiles?.attachmentsPending?.(this.editor[0])) return false;
     var editor = this.editor;
     var content = editor.val();
     if (this.elem.data("editable") === "body" && typeof SharedFiles !== "undefined") {

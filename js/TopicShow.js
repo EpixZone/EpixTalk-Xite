@@ -475,6 +475,7 @@ class TopicShow {
   }
 
   submitComment() {
+    if (window.SharedFiles?.attachmentsPending?.($("#comment_body")[0])) return false;
     if (!User.requireXid(() => this.submitComment())) {
       return false;
     }
@@ -501,6 +502,7 @@ class TopicShow {
       $(".comment-new .button-submit").removeClass("loading");
       if (res) {
         this.log("File written");
+        window.SharedFiles?.cancelAttachments?.($("#comment_body")[0]);
         Page.refreshForum("comments");
         $(".comment-new #comment_body").val("").delay(600).animate({"height": 72}, {"duration": 1000, "easing": "easeInOutCubic"});
       }
