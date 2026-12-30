@@ -27,8 +27,8 @@ SOFTWARE.
   (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory(global.EpixFiles = {}));
 })(this, (function (exports) { 'use strict';
 
-  // A Lockr file is a sequence of signed 1 MiB objects. A normal signed asset
-  // has one path, for which EpixNet may expose a finer-grained EDX chunk map.
+  // Legacy Lockr files have one path per 1 MiB object. Named public files
+  // have one path with a finer-grained EDX chunk map.
   const MiB$1 = 1024 * 1024;
   const validMap = /^[hpdq.]{1,300}$/;
 
@@ -88,6 +88,7 @@ SOFTWARE.
     served(start, end) {
       this.delivered += end - start;
       this.reads++;
+      if (!this.objects) this.loading = undefined;
       if (this.objects) {
         for (let i = Math.floor(start / MiB$1); i * MiB$1 < end; i++) {
           const left = this.pending.get(i) - 1;
@@ -154,15 +155,19 @@ SOFTWARE.
         if (i === this.loading) return "d";
         return this.pending.has(i) ? "q" : ".";
       }).join("");
-      return {...common, map, have, ahead, groups: map.length};
+      // The node reports a peer's inventory for just the requested object.
+      const chunkSize = Math.min(MiB$1, this.size - index * MiB$1);
+      return {...common, map, have, ahead, groups: map.length, chunkSize};
     }
   }
 
   // The reader accepts signed public slots and digest-pinned Xite assets.
-  // Lockr v1 files use verified ranges from a catalog and numbered objects.
+  // Lockr links resolve either a named public file or legacy numbered objects.
   const MiB = 1024 * 1024;
   const catalogPath = "data/catalog.json";
   const fileId = /^[a-f0-9]{32}$/;
+  const isHash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  const passiveFile = /\.(png|jpe?g|webp|avif|gif|bmp|tiff?|ico|heic|heif|mp3|m4a|aac|ogg|oga|opus|wav|flac|webm|mp4|m4v|mov|ogv|mkv|avi|pdf|zip|7z|tar|gz|bz2|xz|rar|txt|md|csv|tsv|bin)$/i;
   const zipType = "application/zip";
   const extensions = new Map(Object.entries({
     webm: "video/webm", mp4: "video/mp4", ogv: "video/ogg", mov: "video/quicktime",
@@ -200,7 +205,7 @@ SOFTWARE.
 
   function declaration(info, maximum) {
     check(Number.isSafeInteger(info?.size) && info.size > 0 && info.size <= maximum);
-    check(typeof info.sha512 === "string" && /^[a-f0-9]{64}$/.test(info.sha512));
+    check(isHash(info.sha512));
     return info;
   }
 
@@ -233,7 +238,7 @@ SOFTWARE.
 
   // The catalog and both optional pages must belong to the same signed root.
   // Never scan other folders or treat a missing pointer as a legacy catalog.
-  async function indexedFile(id, declarations, request, signal, localOnly) {
+  async function indexedFile(id, declarations, request, signal, localOnly, pages) {
     async function page(path) {
       const info = declaration(declarations?.[path], 8 * MiB);
       const document = await verified(request, path, info, false, localOnly);
@@ -247,6 +252,7 @@ SOFTWARE.
     check(Object.hasOwn(locations, id), "This file is no longer available.");
     const token = locations[id];
     check(typeof token === "string" && fileId.test(token));
+    if (pages !== undefined) check(Array.isArray(pages) && pages.length <= 100_000 && pages.includes(token));
     const folder = await page("data/folders/" + token + ".json");
     return selected(folder, id, 4096);
   }
@@ -265,7 +271,63 @@ SOFTWARE.
     check(typeof object === "string" && fileId.test(object));
     const type = mediaType(entry);
     check(type, "No inline preview for this format. Open the file in Lockr.");
+    if (Object.hasOwn(entry, "layout")) {
+      check(entry.layout === 3 && !Object.hasOwn(entry, "path") && !Object.hasOwn(entry, "object"));
+      check(isHash(entry.sha512) && passiveFile.test(entry.name));
+      return {name: entry.name, size: entry.size, type, layout: 3, folder: entry.folder, sha512: entry.sha512};
+    }
     return { name: entry.name, size: entry.size, object, type };
+  }
+
+  function segment(name) {
+    check(typeof name === "string" && name && name === name.trim() &&
+      !name.startsWith(".") && !name.endsWith(".") && !/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(name));
+    check(name.toLowerCase() !== "content.json");
+    check(!/^(?:con|prn|aux|nul|conin\$|conout\$|git~1|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name));
+    check(new TextEncoder().encode(name).length <= 255);
+    return name;
+  }
+
+  // Build the path only from signed folder IDs and single names. The root
+  // must delegate this exact directory to its own child manifest.
+  function publicPath(root, folders, entry) {
+    check(Array.isArray(folders) && folders.length <= 100_000);
+    const index = new Map();
+    for (const folder of folders) {
+      check(typeof folder?.id === "string" && fileId.test(folder.id) && !index.has(folder.id));
+      index.set(folder.id, folder);
+    }
+    const parts = [];
+    let id = entry.folder;
+    while (id !== null) {
+      const folder = index.get(id);
+      check(folder && parts.length < 8 && folder.name?.length <= 60);
+      parts.unshift(segment(folder.name));
+      id = folder.parent;
+    }
+    const directory = ["data/public", ...parts].join("/") + "/";
+    const manifest = directory + "content.json";
+    const rule = root.includes?.[manifest];
+    check(rule?.optional_page === true && rule.includes_allowed === false && rule.files_allowed === "^$");
+    check(isHash(rule.page_sha512));
+    const path = directory + segment(entry.name);
+    check(new TextEncoder().encode(path).length <= 2048 && !root.files?.[path] && !root.files_optional?.[path]);
+    return {path, manifest, pageHash: rule.page_sha512, address: root.address};
+  }
+
+  // The catalog and a locally cached page can belong to different revisions.
+  // Check the direct parent pin even when the node already has the file.
+  async function verifyPage({manifest, pageHash, address}, details, request, localOnly) {
+    const limit = 8 * MiB;
+    if (!localOnly) check(await request("fileNeed", {inner_path: manifest}) === "ok", "Folder page unavailable.");
+    const raw = await request("fileGet", {inner_path: manifest, required: false, max_bytes: limit});
+    check(typeof raw === "string" && raw.length <= limit, "Folder page unavailable.");
+    const bytes = new TextEncoder().encode(raw);
+    check(bytes.length <= limit && await digest(bytes) === pageHash, "Folder changed. Reopen the preview.");
+    const page = JSON.parse(raw);
+    check(page?.address === address && page.inner_path === manifest);
+    const entry = declaration(page.files_optional?.[details.name], 256 * MiB);
+    check(entry.size === details.size && entry.sha512 === details.sha512);
   }
 
   // Check the selected object's directory once. The signed snapshot still
@@ -291,6 +353,49 @@ SOFTWARE.
     const transfer = new MediaTransfer(options);
     onMedia(type, transfer);
     return transfer;
+  }
+
+  // EpixNet verifies an exact range against the pinned declaration. Reading
+  // the first frame of a movie never requests the entire file.
+  async function publicReader(details, target, request, signal, localOnly, onMedia) {
+    const {path} = target;
+    await verifyPage(target, details, request, localOnly);
+    const info = declaration(await request("optionalFileInfo", {inner_path: path}), 256 * MiB);
+    check(info.inner_path === path && info.size === details.size);
+    check(info.sha512 === details.sha512, "This file changed. Reopen the preview.");
+    if (localOnly) check(info.is_downloaded === true, "File is not fully downloaded.");
+    const {size, sha512} = info;
+    const transfer = monitor(onMedia, details.type, {size, path, request, signal});
+    if (info.is_downloaded === true) transfer?.verified(0);
+
+    async function read(start, end) {
+      signal.throwIfAborted();
+      const length = end - start;
+      check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
+        start >= 0 && end <= size && length > 0 && length <= MiB, "Invalid byte range.");
+      transfer?.begin(0);
+      const result = await request("fileReadRange", {
+        inner_path: path, offset: start, length, sha512, local_only: localOnly,
+        ...(!localOnly && {mirror: true})
+      });
+      check(typeof result === "string" && result.length === 4 * Math.ceil(length / 3), "Range unavailable.");
+      const bytes = Uint8Array.from(atob(result), c => c.codePointAt(0));
+      check(bytes.length === length, "Incomplete file range.");
+      if (length === size) {
+        check(await digest(bytes) === sha512, "The file changed. Reopen the preview.");
+        signal.throwIfAborted();
+        transfer?.verified(0);
+      }
+      transfer?.served(start, end);
+      return bytes;
+    }
+
+    async function materialize() {
+      if (localOnly) return;
+      check(await request("fileNeed", {inner_path: path, max_bytes: size}) === "ok", "This file is unavailable.");
+      localOnly = true;
+    }
+    return {...details, read, materialize, signal, downloads: [{path, sha512}]};
   }
 
   async function reader(details, declarations, request, signal, localOnly, onMedia) {
@@ -462,10 +567,12 @@ SOFTWARE.
     signal.throwIfAborted();
     check(catalog?.version === 1);
     const details = catalog.indexed === true
-      ? await indexedFile(link.id, root.files_optional, request, signal, localOnly)
+      ? await indexedFile(link.id, root.files_optional, request, signal, localOnly, catalog.pages)
       : selected(catalog, link.id);
+    const target = details.layout === 3 ? publicPath(root, catalog.folders ?? [], details) : null;
     // A card can switch to Download without even looking up local chunks.
     if (onDetails?.(details) === false) return null;
+    if (target) return publicReader(details, target, request, signal, localOnly, onMedia);
     return reader(details, root.files_optional, request, signal, localOnly, onMedia);
   }
 
@@ -521,6 +628,7 @@ SOFTWARE.
   async function saveArchive(reader, status) {
     const step = 1024 * 1024;
     const parts = [];
+    await reader.materialize?.();
     for (let start = 0; start < reader.size; start += step) {
       reader.signal.throwIfAborted();
       status.textContent = "Downloading… " + Math.floor(100 * start / reader.size) + "%";
@@ -870,6 +978,7 @@ SOFTWARE.
       const start = Math.floor(i * cell);
       ctx.fillRect(start, 3, Math.floor((i + 1) * cell) - start - gap, strip.height - 6);
     }
+    if (position === undefined) return;
     const tick = Math.max(0, Math.min(w - 4, Math.round(position * w)));
     ctx.fillStyle = "#102635";
     ctx.fillRect(tick - 2, 0, 8, strip.height);
@@ -930,18 +1039,39 @@ SOFTWARE.
     ];
   }
 
+  // A legacy Lockr peer advertises the active 1 MiB object, not the movie.
+  // Unknown reports never become empty strips or zero-percent claims.
+  function inventory(data, {size, index, chunkSize}) {
+    const scope = chunkSize ? "chunk " + (index + 1) : "file";
+    if (!data || data.size !== (chunkSize ?? size) || !Number.isSafeInteger(data.have) ||
+        data.have < 0 || data.have > data.size || !Number.isSafeInteger(data.age) || data.age < 0 ||
+        typeof data.map !== "string" || !/^[hp.]{1,100}$/.test(data.map)) {
+      return {summary: "Availability unknown"};
+    }
+    const tenths = Math.floor(1000 * data.have / data.size);
+    const percent = data.have && !tenths ? "<0.1" : tenths / 10;
+    const age = data.age === 0 ? "just now" : data.age + " s ago";
+    const summary = percent + "% of " + scope + " · " + age;
+    return {summary, map: data.map, amount: bytes(data.have) + " / " + bytes(data.size)};
+  }
+
   // Never copy endpoint strings, addresses, URLs, auth identifiers or node
   // error text into an embedded page's report or clipboard.
-  function peerLines(stats) {
+  function peerRows(snapshot) {
+    const {stats} = snapshot;
     if (!Array.isArray(stats?.peers)) return [];
-    return stats.peers.slice().sort((a, b) => b.rate - a.rate).map((p, i) => {
+    const peers = stats.peers.filter(p => p && typeof p === "object" && !Array.isArray(p));
+    peers.sort((a, b) => (known(b.rate) ? b.rate : 0) - (known(a.rate) ? a.rate : 0));
+    return peers.map((p, i) => {
       const protocol = ["tcp", "quic", "tor", "i2p", "utp"].includes(p.transport) ? " " + p.transport.toUpperCase() : "";
-      const values = ["Peer " + (i + 1) + protocol, rate(p.rate), bytes(p.bytes)];
+      const {summary, map, amount} = inventory(p.availability, snapshot);
+      const label = "Peer " + (i + 1) + protocol + " · " + summary;
+      const values = [rate(p.rate), bytes(p.bytes)];
       if (known(p.last_ms)) values.push(number(p.last_ms) + " ms/chunk");
       if (known(p.requests)) values.push(number(p.requests) + " requests");
       if (p.inflight) values.push(number(p.inflight) + " in flight");
       if (p.failed) values.push(number(p.failed) + " failed");
-      return values.join(" · ");
+      return {label, map, amount, details: values.join(" · ")};
     });
   }
 
@@ -959,6 +1089,31 @@ SOFTWARE.
     if (groups > map.length && !complete) return groups + " chunks · " + Math.floor(100 * stats.have / stats.size) + "%";
     const count = complete ? groups : map.split("h").length - 1;
     return count + " / " + groups + (groups === 1 ? " chunk" : " chunks");
+  }
+
+  function showPeers(peers, snapshot) {
+    const list = peerRows(snapshot);
+    peers.replaceChildren(part("list-title", "strong", "Peers · " + list.length));
+    if (!list.length) {
+      const caption = snapshot.complete ? "No peer needed for playback." : "No active peer data.";
+      peers.append(part("peer", "span", caption));
+    }
+    for (const {label, map, amount, details} of list) {
+      const row = part("peer");
+      row.append(part("value", "strong", label));
+      peers.append(row);
+      if (map) {
+        const strip = part("peer-map", "canvas");
+        strip.height = 18;
+        strip.title = amount;
+        strip.setAttribute("role", "img");
+        strip.setAttribute("aria-label", label + " · " + amount);
+        row.append(strip);
+        drawChunks(strip, map);
+      }
+      row.append(part("peer", "span", details));
+    }
+    return list.map(({label, details}) => label + " · " + details);
   }
 
   function buildPanel(transfer) {
@@ -1000,10 +1155,7 @@ SOFTWARE.
         item.append(part("label", "span", name), part("value", "b", value));
         return item;
       }));
-      const list = peerLines(snapshot.stats);
-      const caption = !list.length && snapshot.complete ? "No peer needed for playback." : "No active peer data.";
-      peers.replaceChildren(part("list-title", "strong", "Peers · " + list.length),
-        ...(list.length ? list : [caption]).map(line => part("peer", "span", line)));
+      const list = showPeers(peers, snapshot);
       const scopeText = transfer.objects ? "Node stats for chunk " + (snapshot.index + 1) + ". " : "";
       scope.textContent = scopeText + (snapshot.stats?.last_error ? "Last transfer reported an error. " : "") +
         "File data is checked against signed hashes.";

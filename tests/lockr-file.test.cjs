@@ -100,6 +100,40 @@ test("read only the requested ranges, verify every chunk, and reuse a bounded ca
   assert.equal(f.fetched().length, 3);
 });
 
+test("a named public Lockr file streams from the granted Xite and pins cleanup to that file", async () => {
+  const sha512 = "c".repeat(64);
+  const f = fixture({layout: 3, folder: null, size: 4 * MiB, name: "Example.webm", sha512});
+  const dir = "data/public/";
+  const page = dir + "content.json";
+  const file = dir + "Example.webm";
+  const scoped = "cors-" + hybrid + "/";
+  const raw = JSON.stringify({address: hybrid, inner_path: page, files: {},
+    files_optional: {"Example.webm": {size: 4 * MiB, sha512}}});
+  f.root.includes = {[page]: {optional_page: true, includes_allowed: false, files_allowed: "^$",
+    page_sha512: declaration(Buffer.from(raw)).sha512}};
+  f.root.files_optional = {};
+  const calls = [];
+  const reader = await f.open(async (command, params) => {
+    if (params.inner_path === scoped + page) {
+      calls.push(command);
+      if (command === "fileNeed") return "ok";
+      assert.equal(command, "fileGet");
+      assert.equal(params.required, false);
+      return raw;
+    }
+    if (params.inner_path !== scoped + file) return f.cmd(command, params);
+    calls.push(command);
+    if (command === "optionalFileInfo") return {inner_path: file, size: 4 * MiB, sha512};
+    assert.equal(command, "fileReadRange");
+    assert.deepEqual(params, {inner_path: scoped + file, offset: MiB - 1, length: 2, local_only: false, mirror: true, sha512});
+    return Buffer.from([23, 24]).toString("base64");
+  });
+  assert.deepEqual(calls, ["fileNeed", "fileGet", "optionalFileInfo"]);
+  assert.deepEqual([...await reader.read(MiB - 1, MiB + 1)], [23, 24]);
+  assert.deepEqual(reader.downloads, [{path: file, sha512}]);
+  assert.deepEqual(calls, ["fileNeed", "fileGet", "optionalFileInfo", "fileReadRange"]);
+});
+
 test("unavailable, unsafe or encrypted entries never fetch object data", async () => {
   for (const entry of [{ type: "text/html" }, { type: "image/svg+xml" }, { object: "../admin" },
     { size: 257 * MiB }, { envelope: {} }, { sealed: null }, { id: "b".repeat(32) }]) {
