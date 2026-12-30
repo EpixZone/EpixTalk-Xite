@@ -1379,11 +1379,26 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
   .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(5) { transform: translateX(-2.5px) }
   .epix-playback button:enabled:active .ep-mark { transform: scale(.94); transition-duration: .08s }
 }
-.epix-playback .ep-tools select.ep-speed {
+.epix-playback .ep-track-options {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 9px 14px; border-top: 1px solid #ffffff1c
+}
+.epix-playback .ep-track-options label.ep-picker {
+  display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; max-width: 100%;
+  font: 500 12px/1.4 system-ui,sans-serif; color: #d3e2ed; margin: 0 8px 0 0
+}
+.epix-playback .ep-track-notice:not(:empty) {
+  display: block; color: #ffdf99; font: 500 13px/1.4 system-ui,sans-serif; padding: 2px 14px 10px
+}
+.epix-playback .ep-track-options select, .epix-playback .ep-tools select.ep-speed {
   color-scheme: dark; padding: 0 4px; margin: 0 4px; width: 66px; height: 32px; min-width: 0;
   color: #f2f7fb; font: 600 13px/1.2 system-ui,sans-serif; border: none;
   border-radius: 7px; background-color: #223345; cursor: pointer
 }
+.epix-playback .ep-track-options select {
+  width: auto; max-width: min(220px, 100%); margin: 0; padding: 0 6px
+}
+.epix-playback .ep-track-options select:focus-visible { outline: 2px solid var(--ep-accent) }
 .epix-playback .ep-controls input[type=range] {
   --ep-fill: 0%; --ep-buffer: none;
   --ep-track: linear-gradient(to right,var(--ep-accent,#53dece) var(--ep-fill),transparent var(--ep-fill)),var(--ep-buffer),#394a5a;

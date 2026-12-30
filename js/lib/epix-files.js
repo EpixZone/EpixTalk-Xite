@@ -29,7 +29,7 @@ SOFTWARE.
 
   // Legacy Lockr files have one path per 1 MiB object. Named public files
   // have one path with a finer-grained EDX chunk map.
-  const MiB$1 = 1024 * 1024;
+  const MiB$2 = 1024 * 1024;
   const validMap = /^[hpdq.]{1,300}$/;
 
   function playbackOffset(player, size) {
@@ -39,8 +39,8 @@ SOFTWARE.
 
   function localObjects(entries, size) {
     const files = new Map(entries?.filter(e => e?.is_dir === false).map(e => [e.name, e.size]));
-    return Array.from({length: Math.ceil(size / MiB$1)}, (_, i) =>
-      files.get(i + ".bin") === Math.min(MiB$1, size - i * MiB$1) ? "h" : ".");
+    return Array.from({length: Math.ceil(size / MiB$2)}, (_, i) =>
+      files.get(i + ".bin") === Math.min(MiB$2, size - i * MiB$2) ? "h" : ".");
   }
 
   function reportedMap(stats) {
@@ -68,14 +68,15 @@ SOFTWARE.
     // as they arrive, including a range that straddles an object boundary.
     queue(start, end) {
       if (!this.objects) return;
-      for (let i = Math.floor(start / MiB$1); i * MiB$1 < end; i++) {
+      for (let i = Math.floor(start / MiB$2); i * MiB$2 < end; i++) {
         this.pending.set(i, (this.pending.get(i) || 0) + 1);
       }
       this.changed();
     }
 
-    begin(index) {
+    begin(index, offset) {
       this.loading = index;
+      this.requested = offset;
       this.changed();
     }
 
@@ -90,7 +91,7 @@ SOFTWARE.
       this.reads++;
       if (!this.objects) this.loading = undefined;
       if (this.objects) {
-        for (let i = Math.floor(start / MiB$1); i * MiB$1 < end; i++) {
+        for (let i = Math.floor(start / MiB$2); i * MiB$2 < end; i++) {
           const left = this.pending.get(i) - 1;
           if (left > 0) this.pending.set(i, left);
           else this.pending.delete(i);
@@ -104,10 +105,13 @@ SOFTWARE.
     }
 
     target(offset) {
-      if (!this.objects) return {index: 0, path: this.path, offset};
-      const index = this.loading ?? Math.floor(offset / MiB$1);
-      const length = Math.min(MiB$1, this.size - index * MiB$1);
-      return {index, path: this.path + index + ".bin", offset: Math.max(0, Math.min(length - 1, offset - index * MiB$1))};
+      if (!this.objects) {
+        const cursor = this.loading === undefined ? offset : this.requested ?? offset;
+        return {index: 0, path: this.path, offset: cursor};
+      }
+      const index = this.loading ?? Math.floor(offset / MiB$2);
+      const length = Math.min(MiB$2, this.size - index * MiB$2);
+      return {index, path: this.path + index + ".bin", offset: Math.max(0, Math.min(length - 1, offset - index * MiB$2))};
     }
 
     // Query only the active path. Stats are optional, untrusted diagnostics.
@@ -120,6 +124,7 @@ SOFTWARE.
         const result = await this.request("fileTransferStats", {inner_path: target.path, offset: target.offset});
         if (!this.signal.aborted && target.index === this.target(offset()).index) {
           this.sampledIndex = target.index;
+          this.sampledOffset = target.offset;
           this.stats = result && typeof result === "object" ? result : null;
         }
       } catch {
@@ -132,7 +137,7 @@ SOFTWARE.
     snapshot(offset) {
       const index = this.target(offset).index;
       const stats = this.sampledIndex === index ? this.stats : null;
-      const common = {stats, index, size: this.size, complete: this.complete};
+      const common = {stats, index, size: this.size, complete: this.complete, sampledOffset: this.sampledOffset};
       if (!this.objects) {
         const raw = reportedMap(stats);
         const fallback = this.loading === 0 ? "d" : ".";
@@ -146,8 +151,8 @@ SOFTWARE.
       let ahead = 0;
       const map = this.held.map((state, i) => {
         if (state === "h") {
-          const start = i * MiB$1;
-          const end = Math.min(start + MiB$1, this.size);
+          const start = i * MiB$2;
+          const end = Math.min(start + MiB$2, this.size);
           have += end - start;
           if (start <= offset + ahead && end > offset) ahead = end - offset;
           return state;
@@ -156,9 +161,292 @@ SOFTWARE.
         return this.pending.has(i) ? "q" : ".";
       }).join("");
       // The node reports a peer's inventory for just the requested object.
-      const chunkSize = Math.min(MiB$1, this.size - index * MiB$1);
+      const chunkSize = Math.min(MiB$2, this.size - index * MiB$2);
       return {...common, map, have, ahead, groups: map.length, chunkSize};
     }
+  }
+
+  // Optional choices are independent of the main file. Drop bad rows rather
+  // than giving an invalid extra track the ability to hide the original.
+  function validLabel(value) {
+    return typeof value === "string" && value.length > 0 && value.length <= 40 &&
+      value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
+  }
+
+  function language(value) {
+    return typeof value === "string" && value.length <= 35 && /^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*$/.test(value);
+  }
+
+  function quality$1(row, number) {
+    if (row.label !== undefined) return row.label;
+    if (Number.isSafeInteger(row.height) && row.height > 0 && row.height <= 32768) return row.height + "p";
+    return "Version " + number;
+  }
+
+  function makeOption(row, number, watch, caption) {
+    if (!row || typeof row !== "object" || (caption && !language(row.lang))) return;
+    const label = watch && !caption ? quality$1(row, number) : row.label;
+    if (validLabel(label)) return caption ? {label, lang: row.lang} : {label};
+  }
+
+  function choices(data, resolve, watch = false) {
+    const seen = new Set();
+    function group(list, caption, start = 0) {
+      if (!Array.isArray(list) || list.length > start + 8) return [];
+      const labels = new Set([caption ? "off" : "original"]);
+      const result = [];
+      for (let i = start; i < list.length; i++) {
+        const row = list[i];
+        const option = makeOption(row, i + 1, watch, caption);
+        if (!option || labels.has(option.label.toLowerCase())) continue;
+        const key = watch ? row.src : row.id;
+        if (seen.has(key)) continue;
+        try {
+          const details = resolve(row, caption);
+          result.push({...option, details});
+          labels.add(option.label.toLowerCase());
+          seen.add(key);
+        } catch {
+          // Invalid optional reference. No bytes are requested during validation.
+        }
+      }
+      return result;
+    }
+    const captions = group(data?.captions, true);
+    const sources = group(data?.sources, false, watch ? 1 : 0);
+    if (captions.length || sources.length) return {captions, sources};
+  }
+
+  // This module also ships on its own so a source Xite can keep its native
+  // signed or decrypted range reader. URLs come from that reader, never from
+  // the publisher's catalog. No secondary stream opens until a user chooses it.
+  const MiB$1 = 1024 * 1024;
+  const timestamp = /^(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/;
+
+  function milliseconds(time) {
+    const parts = timestamp.exec(time);
+    if (!parts) return NaN;
+    return (((Number(parts[1] || 0) * 60 + Number(parts[2])) * 60 + Number(parts[3])) * 1000 + Number(parts[4]));
+  }
+
+  function isCue(block) {
+    const lines = block.split("\n", 4);
+    if (/^NOTE(?:[ \t]|$)/.test(lines[0])) return false;
+    const index = lines[0].includes("-->") ? 0 : 1;
+    if (!lines[index + 1]) return false;
+    const [from, arrow, to] = lines[index].split(/[ \t]+/, 3);
+    const end = milliseconds(to);
+    return arrow === "-->" && Number.isSafeInteger(end) && end > milliseconds(from);
+  }
+
+  // Hand parsing and display to the browser's text-track implementation.
+  // Accept only bounded UTF-8, with a real cue and no stylesheet blocks.
+  function validateVtt(bytes) {
+    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > MiB$1) return false;
+    try {
+      const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes).replaceAll(/\r\n?/g, "\n");
+      if (text.includes("\0") || /^STYLE[ \t]*$/m.test(text)) return false;
+      const [header, ...blocks] = text.split(/\n{2,}/);
+      return /^WEBVTT(?:[ \t\n]|$)/.test(header) &&
+        !header.includes("-->") && blocks.some(isCue);
+    } catch {
+      return false;
+    }
+  }
+
+  // Never put a node's raw error, file path or peer address in the page.
+  function diagnosis(error) {
+    const reason = String(error?.message || error?.error || error || "").slice(0, 512);
+    if (/permission|denied|forbidden|grant|unauthori[sz]ed/i.test(reason)) {
+      return "Access was not granted. Allow the source Xite and try again.";
+    }
+    if (/digest|changed|hash|signature|integrity|signed|verification/i.test(reason)) {
+      return "The signed file changed or could not be verified. Reopen the preview.";
+    }
+    if (error?.code === 2 || /range|chunk|peer|network|unavailable|timed? ?out|not arrived|incomplete|not fully/i.test(reason)) {
+      return "A media range is unavailable. Check the peer coverage and retry, or choose a different quality.";
+    }
+    if ([3, 4].includes(error?.code) || error?.name === "NotSupportedError" || /codec|decode|format/i.test(reason)) {
+      return "This browser cannot decode the media. Try another format or video quality.";
+    }
+    return "Could not play this file. Check the source and try again.";
+  }
+
+  function control$1(container, name, title, first, options) {
+    const select = document.createElement("select");
+    select.className = "ep-" + name;
+    select.setAttribute("aria-label", title);
+    select.title = title;
+    for (const [i, label] of [first, ...options.map(option => option.label)].entries()) {
+      const item = document.createElement("option");
+      item.value = String(i);
+      item.textContent = label;
+      select.append(item);
+    }
+    const label = document.createElement("label");
+    label.className = "ep-picker";
+    label.append(title, select);
+    container.append(label);
+    return select;
+  }
+
+  function subtitles({player, container, captions, onStatus, signal}) {
+    const select = control$1(container, "subtitles", "Subtitles", "Off", captions);
+    let pending;
+    const clear = () => pending?.abort();
+    signal.addEventListener("abort", clear, {once: true});
+    select.addEventListener("change", async () => {
+      clear();
+      const choice = captions[Number(select.value) - 1];
+      if (!choice) return onStatus("");
+      pending = new AbortController();
+      const job = pending.signal;
+      function failed() {
+        if (job.aborted) return;
+        clear();
+        select.value = "0";
+        onStatus("Subtitles unavailable. Choose a different track or try again.");
+      }
+      onStatus("Loading subtitles…");
+      try {
+        const bytes = await choice.read(job);
+        if (job.aborted) return;
+        if (!validateVtt(bytes)) return failed();
+        const track = document.createElement("track");
+        const url = URL.createObjectURL(new Blob([bytes], {type: "text/vtt"}));
+        job.addEventListener("abort", () => {
+          track.remove();
+          URL.revokeObjectURL(url);
+        }, {once: true});
+        track.kind = "subtitles";
+        track.label = choice.label;
+        track.srclang = choice.lang;
+        track.addEventListener("error", failed, {signal: job});
+        track.addEventListener("load", () => {
+          if (!track.track.cues?.length) failed();
+          else onStatus("");
+        }, {signal: job});
+        track.src = url;
+        player.append(track);
+        track.track.mode = "showing";
+        player.addEventListener("loadedmetadata", () => { track.track.mode = "showing"; }, {signal: job});
+      } catch {
+        failed();
+      }
+    }, {signal});
+  }
+
+  function position(player) {
+    return {
+      time: Number.isFinite(player.currentTime) ? player.currentTime : 0,
+      play: !player.paused && !player.ended,
+      rate: player.playbackRate
+    };
+  }
+
+  function quality({player, container, sources, onStatus, onError, signal, onSource}) {
+    const select = control$1(container, "quality", "Video quality", "Original", sources);
+    const original = {index: 0, file: {src: player.src}};
+    let active = original;
+    let pending, resume, last;
+    function remember() {
+      if (!resume && !player.error) last = position(player);
+    }
+    for (const event of ["play", "pause", "timeupdate", "ratechange"]) {
+      player.addEventListener(event, remember, {signal});
+    }
+
+    function cancel(job) {
+      if (!job || job === original) return;
+      clearTimeout(job.timer);
+      job.controller.abort();
+      job.file?.close?.();
+    }
+
+    function activate(job, notice = "") {
+      const previous = active;
+      resume ??= player.error && last ? last : position(player);
+      active = job;
+      pending = null;
+      select.value = String(job.index);
+      clearTimeout(job.timer);
+      if (active !== original) job.timer = setTimeout(() => recover(job, "Timed out"), 30000);
+      player.src = job.file.src;
+      onSource?.(job.file);
+      cancel(previous);
+      onStatus(notice);
+    }
+
+    function recover(job, error) {
+      if (signal.aborted) return;
+      const message = diagnosis(error);
+      if (job === pending) {
+        pending = null;
+        cancel(job);
+        select.value = String(active.index);
+        onStatus(message);
+      } else if (job === active) {
+        if (active === original) return onError(new Error(message));
+        cancel(pending);
+        activate(original, message + " Returning to the original.");
+      }
+    }
+
+    async function change() {
+      const index = Number(select.value);
+      cancel(pending);
+      pending = null;
+      if (index === active.index) return onStatus("");
+      if (index === 0) return activate(original);
+      const job = pending = {controller: new AbortController(), index};
+      const fail = error => recover(job, error);
+      onStatus("Checking video quality…");
+      job.timer = setTimeout(() => fail("Timed out"), 30000);
+      try {
+        job.file = await sources[index - 1].open(job.controller.signal, fail);
+        if (job.controller.signal.aborted) return job.file?.close?.();
+        if (!job.file?.src) return fail("Source unavailable");
+        activate(job);
+      } catch (error) {
+        fail(error);
+      }
+    }
+
+    function restore() {
+      if (!resume) return;
+      const {time, rate, play} = resume;
+      if (active !== original && (!Number.isFinite(player.duration) || time > player.duration)) {
+        return recover(active, "Source unavailable");
+      }
+      player.playbackRate = rate;
+      if (time && Number.isFinite(player.duration)) player.currentTime = Math.min(player.duration, time);
+      if (!play) clearTimeout(active.timer);
+      if (play) player.play().catch(error => {
+        if (!signal.aborted && error.name === "NotAllowedError") onStatus("Press play to resume.");
+      });
+      resume = null;
+    }
+    select.addEventListener("change", change, {signal});
+    player.addEventListener("loadedmetadata", restore, {signal});
+    player.addEventListener("loadeddata", () => clearTimeout(active.timer), {signal});
+    player.onerror = () => recover(active, player.error);
+    signal.addEventListener("abort", () => {
+      cancel(pending);
+      cancel(active);
+      player.onerror = null;
+    }, {once: true});
+    return {fail: error => recover(original, error)};
+  }
+
+  function attach(options) {
+    const {player, signal, captions, sources, onError} = options;
+    signal.throwIfAborted();
+    if (captions?.length) subtitles(options);
+    if (sources?.length) return quality(options);
+    const fail = error => { if (!signal.aborted) onError(new Error(diagnosis(error))); };
+    player.onerror = () => fail(player.error);
+    signal.addEventListener("abort", () => { player.onerror = null; }, {once: true});
+    return {fail};
   }
 
   const maxBytes = 48 * 1024;
@@ -352,27 +640,48 @@ SOFTWARE.
     return !!match && links.validAddress(match[1]);
   }
 
-  function selected(catalog, id, limit = 100_000) {
+  function lockrChoices(catalog, entry, limit) {
+    return choices(entry.playback, (row, caption) => {
+      check(typeof row.id === "string" && fileId.test(row.id) && row.id !== entry.id && isHash(row.sha512));
+      const track = selected(catalog, row.id, limit, caption ? "caption" : "video");
+      check(track.layout && track.sha512 === row.sha512 && (track.folder ?? null) === (entry.folder ?? null));
+      check(!track.object || track.object !== (entry.object ?? entry.id));
+      return track;
+    });
+  }
+
+  function selectedType(entry, related) {
+    const type = related === "caption" ? "text/vtt" : mediaType(entry);
+    check(type, "No inline preview for this format. Open the file in Lockr.");
+    if (related === "caption") {
+      check(/\.vtt$/i.test(entry.name) && entry.size <= MiB);
+      check(["", "text/plain", "text/vtt", "application/octet-stream"].includes(entry.type ?? ""));
+    }
+    if (related === "video") check(type.startsWith("video/"));
+    return type;
+  }
+
+  function selected(catalog, id, limit = 100_000, related) {
     check(catalog?.version === 1 && Array.isArray(catalog.files) && catalog.files.length <= limit);
     const files = catalog.files.filter(file => file?.id === id);
     check(files.length === 1, "This file is no longer available.");
     const entry = files[0];
-    if (Object.hasOwn(entry, "envelope") || Object.hasOwn(entry, "sealed")) throw new EncryptedFile();
+    if (["envelope", "sealed", "auxiliary"].some(field => Object.hasOwn(entry, field))) throw new EncryptedFile();
     check(typeof entry.name === "string" && entry.name.length > 0 && entry.name.length <= 255 &&
       !/[\\/\p{Cc}\p{Cf}]/u.test(entry.name));
     check(Number.isSafeInteger(entry.size) && entry.size > 0);
     const object = entry.object ?? id;
     check(typeof object === "string" && fileId.test(object));
-    const type = mediaType(entry);
-    check(type, "No inline preview for this format. Open the file in Lockr.");
+    const type = selectedType(entry, related);
     const details = {name: entry.name, size: entry.size, type};
+    if (!related && type.startsWith("video/") && entry.playback) details.tracks = lockrChoices(catalog, entry, limit);
     const thumbnail = thumbnailInfo(entry, type);
     if (thumbnail) details.thumbnail = thumbnail;
     if (Object.hasOwn(entry, "layout")) {
       check(!Object.hasOwn(entry, "path") && isHash(entry.sha512));
       details.layout = entry.layout;
       details.sha512 = entry.sha512;
-      if (entry.layout === 4) return {...details, object};
+      if (entry.layout === 4) return {...details, object, folder: entry.folder};
       const dot = entry.name.lastIndexOf(".");
       check(entry.layout === 3 && !Object.hasOwn(entry, "object") && dot > 0 &&
         passiveExtensions.has(entry.name.slice(dot + 1).toLowerCase()));
@@ -484,7 +793,7 @@ SOFTWARE.
       const length = end - start;
       check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
         start >= 0 && end <= size && length > 0 && length <= MiB, "Invalid byte range.");
-      transfer?.begin(0);
+      transfer?.begin(0, start);
       const result = await request("fileReadRange", {
         inner_path: path, offset: start, length, sha512, local_only: localOnly,
         ...(!localOnly && target.manifest && {mirror: true})
@@ -644,7 +953,7 @@ SOFTWARE.
       check(Array.isArray(permissions) && permissions.includes("Cors:" + link.address), "No existing grant.");
     } else {
       const grant = await frame.corsPermission(link.address).catch(() => null);
-      check(grant === "ok", "Access was not granted.");
+      check(grant === "ok", "Access was not granted. Allow the source Xite and try again.");
     }
     signal.throwIfAborted();
     const prefix = "cors-" + link.address + "/";
@@ -687,21 +996,29 @@ SOFTWARE.
         selected = row;
       }
     }
-    return primaryVideo(root, selected);
+    const source = Array.isArray(selected?.sources) ? selected.sources[0] : null;
+    const movie = videoAsset(root, source, false);
+    check(selected.size === undefined || selected.size === movie.size);
+    const title = selected.title;
+    if (typeof title === "string" && title.trim() && title.length <= 255 &&
+        !/[\p{Cc}\p{Cf}]/u.test(title)) movie.name = title;
+    movie.tracks = choices(selected, (row, caption) => {
+      check(row.src !== movie.path);
+      return videoAsset(root, row, caption);
+    }, true);
+    return movie;
   }
 
-  function primaryVideo(root, selected) {
-    const source = Array.isArray(selected?.sources) ? selected.sources[0] : null;
+  function videoAsset(root, source, caption) {
     const path = source?.src;
     check(typeof path === "string" && path.length <= 255, "Video source unavailable.");
-    const info = declaration(root.files_optional?.[path]);
-    check(!root.files?.[path] && (selected.size === undefined || info.size === selected.size));
-    const filename = assetName(path);
-    const type = filename && mediaType({name: filename});
-    check(type?.startsWith("video/") && (!source.type || type === mediaType(source)), "Invalid video source.");
-    const title = selected.title;
-    const name = typeof title === "string" && title.trim() && title.length <= 255 &&
-      !/[\p{Cc}\p{Cf}]/u.test(title) ? title : filename;
+    const info = declaration(root.files_optional?.[path], caption ? MiB : Number.MAX_SAFE_INTEGER);
+    check(!root.files?.[path] && (source.size === undefined || info.size === source.size));
+    check(source.sha512 === undefined || source.sha512 === info.sha512);
+    const name = assetName(path);
+    const type = caption ? "text/vtt" : name && mediaType({name});
+    if (caption) check(name && /\.vtt$/i.test(name) && (!source.type || source.type === type));
+    else check(type?.startsWith("video/") && (!source.type || type === mediaType(source)), "Invalid video source.");
     return {name, type, size: info.size, sha512: info.sha512, path};
   }
 
@@ -739,7 +1056,7 @@ SOFTWARE.
       ? await indexedFile(link.id, root.files_optional, request, signal, localOnly, catalog.pages)
       : selected(catalog, link.id);
     const target = details.layout ? publicPath(root, catalog.folders ?? [], details) : null;
-    return {details, target};
+    return {details, target, folders: catalog.folders ?? []};
   }
 
   // A thumbnail is always a separate optional object. Never enter the
@@ -761,19 +1078,53 @@ SOFTWARE.
     return {blob: new Blob([bytes], {type: "image/jpeg"}), sha512: info.sha512};
   }
 
+  // A passive local preview never requests missing bytes. A user choosing a
+  // quality or track on its card explicitly opts into that one file, under
+  // the original grant. Custom openLocal readers remain strictly local.
+  function linkedMedia(tracks, context) {
+    const {root, folders, request, signal, localOnly} = context;
+    async function open(details, stop, onMedia) {
+      const active = stop ? AbortSignal.any([signal, stop]) : signal;
+      active.throwIfAborted();
+      const target = details.path ? {path: details.path} : publicPath(root, folders, details);
+      async function call(...args) {
+        active.throwIfAborted();
+        const result = await request(...args);
+        active.throwIfAborted();
+        return result;
+      }
+      if (details.type === "text/vtt") {
+        // Legacy sidecars can lack an EDX object ID. A single bounded read
+        // works for both forms, and still checks the content against the pin.
+        if (target.manifest) await verifyPage(target, details, call, localOnly);
+        const bytes = await verified(call, target.path, details, true, localOnly);
+        active.throwIfAborted();
+        check(validateVtt(bytes), "Invalid WebVTT subtitles.");
+        return bytes;
+      }
+      return publicReader(details, target, call, active, localOnly, onMedia);
+    }
+    const captions = tracks.captions.map(({label, lang, details}) => ({
+      label, lang, read: stop => open(details, stop)
+    }));
+    const sources = tracks.sources.map(({label, details}) => ({
+      label, type: details.type, size: details.size, open: (stop, onMedia) => open(details, stop, onMedia)
+    }));
+    return {captions, sources};
+  }
+
   async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
     const root = await manifest(link, request, localOnly);
-    if (link.watch) {
-      const details = await watchAsset(root, link.watch, request, localOnly);
-      if (onDetails?.(details) === false) return null;
-      return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
-    }
     if (link.path) return openPinnedAsset(root, link, request, signal, localOnly, onMedia);
-    const {details, target} = await lockrFile(root, link, request, signal, localOnly);
+    const {details, target, folders} = link.watch
+      ? {details: await watchAsset(root, link.watch, request, localOnly)}
+      : await lockrFile(root, link, request, signal, localOnly);
+    const {tracks, ...file} = details;
     // A card can switch to Download without even looking up local chunks.
-    if (onDetails?.(details) === false) return null;
-    if (target) return publicReader(details, target, request, signal, localOnly, onMedia);
-    return reader(details, root.files_optional, request, signal, localOnly, onMedia);
+    if (onDetails?.(file) === false) return null;
+    if (tracks) file.playback = linkedMedia(tracks, {root, folders, request, signal, localOnly: localOnly && !onMedia});
+    if (link.watch || target) return publicReader(file, target ?? {path: file.path}, request, signal, localOnly, onMedia);
+    return reader(file, root.files_optional, request, signal, localOnly, onMedia);
   }
 
   // Keep editable text in the host. Neither a selection nor surrounding draft
@@ -1389,154 +1740,6 @@ SOFTWARE.
     }
   }
 
-  // Install only for isolated Xite origins and only on a requested preview.
-  const script = globalThis.location?.href && new URL("./lockr-worker.js", location.href);
-  const channel = "epix-files/preview/1";
-  const local = /^(?:epix-(epix1[a-z0-9]{38})|(epix1[a-z0-9]{58}))\.localhost$/.exec(globalThis.location?.hostname || "");
-  const isolated = validAddress => (local && validAddress(local[1] || local[2])) ||
-    /^[a-z0-9-]+\.content\.epix$/.test(globalThis.location?.hostname || "");
-
-  async function controlPage() {
-    const workers = navigator.serviceWorker;
-    await workers.register(script, { updateViaCache: "none" });
-    if (workers.controller?.scriptURL === script.href) return;
-    await new Promise((resolve, reject) => {
-      function finish() {
-        clearTimeout(timer);
-        workers.removeEventListener("controllerchange", finish);
-        if (workers.controller?.scriptURL === script.href) resolve();
-        else reject(new Error("Could not start streaming. Reopen this page and try again."));
-      }
-      const timer = setTimeout(finish, 10000);
-      workers.addEventListener("controllerchange", finish);
-    });
-  }
-
-  async function controlDownload(validAddress) {
-    if (!isolated(validAddress) || !isSecureContext || self.origin !== location.origin || !navigator.serviceWorker) {
-      throw new Error("For this large download, use an isolated EpixNet tab.");
-    }
-    await controlPage();
-  }
-
-  function bufferedAhead(player) {
-    if (!(player instanceof HTMLMediaElement) || player.seeking || player.readyState < 3) return 0;
-    const { buffered, currentTime } = player;
-    for (let i = 0; i < buffered.length; i++) {
-      if (buffered.start(i) <= currentTime && currentTime < buffered.end(i)) {
-        return buffered.end(i) - currentTime;
-      }
-    }
-    return 0;
-  }
-
-  // Leave room for an initial seek or a video index. Further reads wait
-  // for playback when the player has more than twenty seconds buffered.
-  async function waitForPlayback(player, port, closed) {
-    let nextPing = performance.now() + 15000;
-    while (!closed() && bufferedAhead(player) > 20) {
-      await new Promise(resolve => setTimeout(resolve, 250));
-      if (!closed() && performance.now() >= nextPing) {
-        port.postMessage("buffered");
-        nextPing = performance.now() + 15000;
-      }
-    }
-  }
-
-  async function answer(event, reader, player, token, fail) {
-    if (event.data?.channel !== channel || event.origin !== location.origin ||
-        event.source !== navigator.serviceWorker.controller || event.source?.scriptURL !== script.href) return;
-    const port = event.ports[0];
-    if (!port || event.data.token !== token) return;
-    let cancelled = false;
-    const closed = () => cancelled || reader.signal.aborted;
-    port.onmessage = () => { cancelled = true; };
-    try {
-      if (closed()) return port.postMessage(null);
-      const range = event.data.range;
-      if (!range) return port.postMessage({ size: reader.size, type: reader.type });
-      if (!range.first) await waitForPlayback(player, port, closed);
-      if (closed()) return port.postMessage(null);
-      const bytes = await reader.read(range.start, range.end);
-      if (closed()) return port.postMessage(null);
-      port.postMessage(bytes, [bytes.buffer]);
-    } catch (error) {
-      port.postMessage(null);
-      if (!closed()) fail(error);
-    } finally {
-      port.close();
-    }
-  }
-
-  // Small files also work in opaque frames without a service worker.
-  async function localUrl(reader) {
-    const MiB = 1024 * 1024;
-    if (reader.size > 16 * MiB) throw new Error("For this large preview, use an isolated EpixNet tab.");
-    const parts = [];
-    for (let offset = 0; offset < reader.size; offset += MiB) {
-      parts.push(await reader.read(offset, Math.min(offset + MiB, reader.size)));
-    }
-    reader.signal.throwIfAborted();
-    const url = URL.createObjectURL(new Blob(parts, { type: reader.type }));
-    reader.signal.addEventListener("abort", () => URL.revokeObjectURL(url), { once: true });
-    return url;
-  }
-
-  async function source(reader, player, fail, validAddress) {
-    if (!isolated(validAddress) || !isSecureContext || self.origin !== location.origin || !navigator.serviceWorker) {
-      return localUrl(reader);
-    }
-    try {
-      await controlPage();
-    } catch {
-      // A browser policy may disable registration even on an isolated host.
-      return localUrl(reader);
-    }
-    reader.signal.throwIfAborted();
-    const token = crypto.randomUUID().replaceAll("-", "");
-    const respond = event => answer(event, reader, player, token, fail);
-    navigator.serviceWorker.addEventListener("message", respond, { signal: reader.signal });
-    return new URL(".epix-preview/" + token, location.href).href;
-  }
-
-  async function showFile(reader, container, status, fail, {pdfViewer, validAddress, frame, media}) {
-    if (reader.type === "application/pdf") {
-      return openPdf(container, reader, status, fail, pdfViewer, frame);
-    }
-    const image = reader.type.startsWith("image/");
-    const player = media || document.createElement("img");
-    player.className = "lockr-media";
-    player.onerror = () => fail(new Error("Cannot preview this file. Check the format or try again."));
-    if (image) {
-      player.alt = reader.name;
-      player.onload = () => { status.textContent = ""; };
-    } else {
-      player.setAttribute("aria-label", reader.name);
-      player.onwaiting = () => { status.textContent = "Buffering…"; };
-      player.onplaying = player.onloadedmetadata = () => { status.textContent = ""; };
-    }
-    if (image) container.replaceChildren(player);
-    reader.signal.addEventListener("abort", () => {
-      player.onerror = null;
-      player.removeAttribute("src");
-      if (!image) player.load();
-    }, { once: true });
-    const url = await source(reader, player, fail, validAddress);
-    reader.signal.throwIfAborted();
-    player.src = url;
-  }
-
-  function saveArchive(reader, status, validAddress) {
-    // Even when a catalog supplied a MIME type, only save a ZIP as .zip.
-    const name = (reader.name.replace(/\.zip$/i, "").trim() || "download") + ".zip";
-    return saveFile({
-      reader, name, controlPage: () => controlDownload(validAddress),
-      progress(done, total) {
-        status.textContent = "Downloading… " + Math.floor(100 * done / total) + "%";
-      }
-    });
-  }
-
   // Controls bind to the same media element that owns the verified stream.
   // Both arrows wrap the same centered digits. Leave the top arc clear
   // for the arrowhead, including its stroke and rounded ends.
@@ -1638,6 +1841,7 @@ SOFTWARE.
     function stop() {
       clearTimeout(timer);
       player.removeEventListener("progress", commit);
+      player.removeEventListener("emptied", stop);
       signal.removeEventListener("abort", stop);
       target = undefined;
     }
@@ -1655,6 +1859,7 @@ SOFTWARE.
           player.preload !== "metadata" || target === 0) return commit();
       signal.addEventListener("abort", stop, {once: true});
       player.addEventListener("progress", commit, {once: true});
+      player.addEventListener("emptied", stop, {once: true});
       timer = setTimeout(commit, 750);
       player.preload = "auto";
     }
@@ -1867,6 +2072,43 @@ SOFTWARE.
     return 0;
   }
 
+  // EpixNet compresses the peer map into at most 100 groups of 16 KiB
+  // intervals. Map the actual byte sampled, including the short last group,
+  // back to the same cell. A partial cell cannot prove a hole.
+  function coverage(snapshot) {
+    const {stats, sampledOffset, chunkSize} = snapshot;
+    const size = chunkSize ?? snapshot.size;
+    if (!Number.isSafeInteger(sampledOffset) || sampledOffset < 0 || sampledOffset >= size ||
+        !Array.isArray(stats?.peers)) return "Unknown";
+    const groups = Math.ceil(size / 16384);
+    const cells = Math.min(100, groups);
+    const group = Math.floor(sampledOffset / 16384);
+    const cell = Math.ceil((group + 1) * cells / groups) - 1;
+    let partial = false, missing = false;
+    for (const peer of stats.peers) {
+      const {map} = inventory(peer?.availability, snapshot);
+      if (map?.length !== cells) continue;
+      if (map[cell] === "h") return "Reported available";
+      if (map[cell] === ".") missing = true;
+      else partial = true;
+    }
+    if (partial) return "Uncertain";
+    return missing ? "No coverage reported" : "Unknown";
+  }
+
+  function stall(snapshot) {
+    const {stats} = snapshot;
+    if (stats?.have_ahead === 0 && coverage(snapshot) === "No coverage reported") {
+      return "No recent peer report covers the requested range. Wait for another peer or try a different quality.";
+    }
+    if (stats?.peers_known === 0 && !stats.peers?.length) {
+      return "No peers found for this Xite yet. Waiting for a peer with this file.";
+    }
+    if (stats?.session?.dialed > 0 && stats.session.connected === 0 && stats.session.age < 90) {
+      return "The node could not connect to any of the peers it tried. Check your connection.";
+    }
+  }
+
   function health(snapshot, player) {
     const {stats, complete, ahead} = snapshot;
     const need = player.duration > 0 ? snapshot.size * player.playbackRate / player.duration : null;
@@ -1876,6 +2118,8 @@ SOFTWARE.
     const slow = known(stats?.rate_in) && stats.rate_in < need * 0.9;
     let bars = [3, 8, 15, 30].filter(bound => lead > bound).length;
     if (slow && bars) bars--;
+    const warning = buffer < 5 && !stats?.rate_in && stall(snapshot);
+    if (warning) return {bars: 0, note: warning, need, lead, buffer};
     let note = "Waiting for more file data.";
     if (bars >= 2) note = "The download is keeping ahead of playback.";
     else if (slow && buffer < 5) note = "The download is slower than playback. The player may pause to buffer.";
@@ -1953,6 +2197,7 @@ SOFTWARE.
       ["Node ahead (est.)", secs(state.lead)], ["To player", rate(outRate)],
       ["In flight", number(s?.inflight)], ["From node cache", cachePercent(s)],
       ["Node requests", requested], ["Failed chunks", number(s?.batch_failures)],
+      ["Peer coverage at read", coverage(snapshot)],
       ["Connected / dialed", connectionCount], ["Read ahead", read ? bytes(read.end - read.start) : "Idle"],
       ["Sent to player", bytes(transfer.delivered)], ["Preview requests", number(transfer.reads)],
       ["Node session", secs(s?.elapsed)], ["Preview open", secs((performance.now() - transfer.started) / 1000)]
@@ -1964,7 +2209,7 @@ SOFTWARE.
   function inventory(data, {size, index, chunkSize}) {
     const scope = chunkSize ? "chunk " + (index + 1) : "file";
     if (!data || data.size !== (chunkSize ?? size) || !Number.isSafeInteger(data.have) ||
-        data.have < 0 || data.have > data.size || !Number.isSafeInteger(data.age) || data.age < 0 ||
+        data.have < 0 || data.have > data.size || !Number.isSafeInteger(data.age) || data.age < 0 || data.age >= 90 ||
         typeof data.map !== "string" || !/^[hp.]{1,100}$/.test(data.map)) {
       return {summary: "Availability unknown"};
     }
@@ -2137,6 +2382,12 @@ SOFTWARE.
     ui.strip.title = title + " " + bytes(snapshot.have) + " / " + bytes(snapshot.size);
   }
 
+  const selection = new WeakMap();
+
+  function switchTransfer(player, transfer) {
+    selection.get(player)?.(transfer);
+  }
+
   function observe(shell, player, transfer) {
     const ui = buildDisplay(shell, transfer);
     const {signal} = transfer;
@@ -2163,8 +2414,9 @@ SOFTWARE.
     async function poll() {
       stopTimer();
       if (signal.aborted || !visible || document.hidden || transfer.sampling) return;
-      await transfer.sample(offset);
-      if (signal.aborted || !visible || document.hidden) return;
+      const sampled = transfer;
+      await sampled.sample(offset);
+      if (sampled !== transfer || signal.aborted || !visible || document.hidden) return;
       const now = performance.now();
       if (now - lastSample >= 900) {
         rate = (transfer.delivered - previous) * 1000 / (now - lastSample);
@@ -2203,10 +2455,23 @@ SOFTWARE.
       cancelAnimationFrame(redraw);
       redraw = requestAnimationFrame(paint);
     }
-    transfer.changed = () => {
+    function changed() {
       repaint();
       if (transfer.loading !== undefined && !transfer.complete && !timer) void poll();
-    };
+    }
+    const original = transfer;
+    transfer.changed = changed;
+    selection.set(player, next => {
+      stopTimer();
+      transfer.changed = () => {};
+      transfer = next ?? original;
+      transfer.changed = changed;
+      history.length = 0;
+      lastSample = performance.now();
+      previous = transfer.delivered;
+      rate = 0;
+      resume();
+    });
     for (const name of ["timeupdate", "seeking", "waiting", "playing", "ended"]) {
       player.addEventListener(name, repaint, {signal});
     }
@@ -2226,6 +2491,7 @@ SOFTWARE.
       cancelAnimationFrame(redraw);
       resize?.disconnect();
       visibility?.disconnect();
+      selection.delete(player);
       transfer.changed = () => {};
     }, {once: true});
     resume();
@@ -2245,6 +2511,185 @@ SOFTWARE.
     addControls(shell, player, transfer.signal);
     observe(shell, player, transfer);
     return player;
+  }
+
+  // Install only for isolated Xite origins and only on a requested preview.
+  const script = globalThis.location?.href && new URL("./lockr-worker.js", location.href);
+  const channel = "epix-files/preview/1";
+  const local = /^(?:epix-(epix1[a-z0-9]{38})|(epix1[a-z0-9]{58}))\.localhost$/.exec(globalThis.location?.hostname || "");
+  const isolated = validAddress => (local && validAddress(local[1] || local[2])) ||
+    /^[a-z0-9-]+\.content\.epix$/.test(globalThis.location?.hostname || "");
+
+  async function controlPage() {
+    const workers = navigator.serviceWorker;
+    await workers.register(script, { updateViaCache: "none" });
+    if (workers.controller?.scriptURL === script.href) return;
+    await new Promise((resolve, reject) => {
+      function finish() {
+        clearTimeout(timer);
+        workers.removeEventListener("controllerchange", finish);
+        if (workers.controller?.scriptURL === script.href) resolve();
+        else reject(new Error("Could not start streaming. Reopen this page and try again."));
+      }
+      const timer = setTimeout(finish, 10000);
+      workers.addEventListener("controllerchange", finish);
+    });
+  }
+
+  async function controlDownload(validAddress) {
+    if (!isolated(validAddress) || !isSecureContext || self.origin !== location.origin || !navigator.serviceWorker) {
+      throw new Error("For this large download, use an isolated EpixNet tab.");
+    }
+    await controlPage();
+  }
+
+  function bufferedAhead(player) {
+    if (!(player instanceof HTMLMediaElement) || player.seeking || player.readyState < 3) return 0;
+    const { buffered, currentTime } = player;
+    for (let i = 0; i < buffered.length; i++) {
+      if (buffered.start(i) <= currentTime && currentTime < buffered.end(i)) {
+        return buffered.end(i) - currentTime;
+      }
+    }
+    return 0;
+  }
+
+  // Leave room for an initial seek or a video index. Further reads wait
+  // for playback when the player has more than twenty seconds buffered.
+  async function waitForPlayback(player, port, closed) {
+    let nextPing = performance.now() + 15000;
+    while (!closed() && bufferedAhead(player) > 20) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      if (!closed() && performance.now() >= nextPing) {
+        port.postMessage("buffered");
+        nextPing = performance.now() + 15000;
+      }
+    }
+  }
+
+  async function answer(event, reader, player, token, fail) {
+    if (event.data?.channel !== channel || event.origin !== location.origin ||
+        event.source !== navigator.serviceWorker.controller || event.source?.scriptURL !== script.href) return;
+    const port = event.ports[0];
+    if (!port || event.data.token !== token) return;
+    let cancelled = false;
+    const closed = () => cancelled || reader.signal.aborted;
+    port.onmessage = () => { cancelled = true; };
+    try {
+      if (closed()) return port.postMessage(null);
+      const range = event.data.range;
+      if (!range) return port.postMessage({ size: reader.size, type: reader.type });
+      if (!range.first) await waitForPlayback(player, port, closed);
+      if (closed()) return port.postMessage(null);
+      const bytes = await reader.read(range.start, range.end);
+      if (closed()) return port.postMessage(null);
+      port.postMessage(bytes, [bytes.buffer]);
+    } catch (error) {
+      port.postMessage(null);
+      if (!closed()) fail(error);
+    } finally {
+      port.close();
+    }
+  }
+
+  // Small files also work in opaque frames without a service worker.
+  async function localUrl(reader) {
+    const MiB = 1024 * 1024;
+    if (reader.size > 16 * MiB) throw new Error("For this large preview, use an isolated EpixNet tab.");
+    const parts = [];
+    for (let offset = 0; offset < reader.size; offset += MiB) {
+      parts.push(await reader.read(offset, Math.min(offset + MiB, reader.size)));
+    }
+    reader.signal.throwIfAborted();
+    const url = URL.createObjectURL(new Blob(parts, { type: reader.type }));
+    reader.signal.addEventListener("abort", () => URL.revokeObjectURL(url), { once: true });
+    return url;
+  }
+
+  async function source(reader, player, fail, validAddress) {
+    if (!isolated(validAddress) || !isSecureContext || self.origin !== location.origin || !navigator.serviceWorker) {
+      return localUrl(reader);
+    }
+    try {
+      await controlPage();
+    } catch {
+      // A browser policy may disable registration even on an isolated host.
+      return localUrl(reader);
+    }
+    reader.signal.throwIfAborted();
+    const token = crypto.randomUUID().replaceAll("-", "");
+    const respond = event => answer(event, reader, player, token, fail);
+    navigator.serviceWorker.addEventListener("message", respond, { signal: reader.signal });
+    return new URL(".epix-preview/" + token, location.href).href;
+  }
+
+  function playback(reader, player, container, validAddress, onError) {
+    const options = document.createElement("span");
+    options.className = "ep-track-options";
+    const notice = document.createElement("span");
+    notice.className = "ep-track-notice";
+    notice.setAttribute("role", "status");
+    if (reader.playback) {
+      const shell = container.querySelector(".epix-playback");
+      shell.append(options, notice);
+    }
+    const sources = reader.playback?.sources.map(choice => ({
+      label: choice.label,
+      async open(signal, fail) {
+        if (!player.canPlayType(choice.type)) throw new Error("Unsupported codec");
+        let transfer;
+        const file = await choice.open(signal, (_, monitor) => { transfer = monitor; });
+        const src = await source(file, player, fail, validAddress);
+        return {src, transfer};
+      }
+    }));
+    return attach({
+      player, container: options, signal: reader.signal, captions: reader.playback?.captions, sources,
+      onSource: file => switchTransfer(player, file.transfer),
+      onStatus: text => { notice.textContent = text; },
+      onError
+    });
+  }
+
+  async function showFile(reader, container, status, fail, {pdfViewer, validAddress, frame, media}) {
+    if (reader.type === "application/pdf") {
+      return openPdf(container, reader, status, fail, pdfViewer, frame);
+    }
+    const image = reader.type.startsWith("image/");
+    const player = media || document.createElement("img");
+    player.className = "lockr-media";
+    if (image) {
+      player.onerror = () => fail(new Error("Cannot preview this file. Check the format or try again."));
+      player.alt = reader.name;
+      player.onload = () => { status.textContent = ""; };
+    } else {
+      player.setAttribute("aria-label", reader.name);
+      player.onwaiting = () => { status.textContent = "Buffering…"; };
+      player.onplaying = player.onloadedmetadata = () => { status.textContent = ""; };
+    }
+    if (image) container.replaceChildren(player);
+    reader.signal.addEventListener("abort", () => {
+      player.onerror = null;
+      player.removeAttribute("src");
+      if (!image) player.load();
+    }, { once: true });
+    let session;
+    const report = error => (session?.fail ?? fail)(error);
+    const url = await source(reader, player, report, validAddress);
+    reader.signal.throwIfAborted();
+    player.src = url;
+    if (!image) session = playback(reader, player, container, validAddress, fail);
+  }
+
+  function saveArchive(reader, status, validAddress) {
+    // Even when a catalog supplied a MIME type, only save a ZIP as .zip.
+    const name = (reader.name.replace(/\.zip$/i, "").trim() || "download") + ".zip";
+    return saveFile({
+      reader, name, controlPage: () => controlDownload(validAddress),
+      progress(done, total) {
+        status.textContent = "Downloading… " + Math.floor(100 * done / total) + "%";
+      }
+    });
   }
 
   function element(tag, className, text) {
