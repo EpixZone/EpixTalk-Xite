@@ -52,10 +52,11 @@ SOFTWARE.
     delivered = 0;
     reads = 0;
 
-    constructor({size, path, objects, request, signal}) {
+    constructor({size, path, objects, objectOverhead = 0, request, signal}) {
       this.size = size;
       this.path = path;
       this.objects = objects;
+      this.objectOverhead = objectOverhead;
       this.request = request;
       this.signal = signal;
       this.pending = new Map();
@@ -161,7 +162,8 @@ SOFTWARE.
         return this.pending.has(i) ? "q" : ".";
       }).join("");
       // The node reports a peer's inventory for just the requested object.
-      const chunkSize = Math.min(MiB$2, this.size - index * MiB$2);
+      // A sealed object includes its own nonce and authentication tag.
+      const chunkSize = Math.min(MiB$2, this.size - index * MiB$2) + this.objectOverhead;
       return {...common, map, have, ahead, groups: map.length, chunkSize};
     }
   }
