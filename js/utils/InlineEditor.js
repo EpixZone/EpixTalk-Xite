@@ -21,7 +21,6 @@ class InlineEditor {
     this.edit_button.on("click", () => this.startEdit());
     this.elem.addClass("editable").before(this.edit_button);
     this.editor = null;
-    this.content_before = null;
 
     this.elem.on("mouseenter", (e) => {
       this.edit_button.css("opacity", "0.4");
@@ -53,16 +52,18 @@ class InlineEditor {
     }
     resetTransitions();
     active_editor = this;
-    this.content_before = this.elem.html(); // Save current to restore on cancel
+    window.SharedFiles?.closeIn(this.elem[0]);
 
     this.editor = $("<textarea class='editor'></textarea>");
     this.editor.val(this.getContent(this.elem, "raw"));
     this.elem.after(this.editor);
     $(".editbg").css("display", "block");
     afterTransition(() => $(".editbg").css("opacity", 0.9), 10);
+    // Preserve the existing preview buttons and listeners during measurement.
+    const content = this.elem.contents().detach();
     this.elem.html(Array.from({length: 50}, (_, i) => i + 1).join("fill the width")); // To make sure we span the editor as far as we can
     this.copyStyle(this.elem, this.editor); // Copy elem style to editor
-    this.elem.html(this.content_before); // Restore content
+    this.elem.empty().append(content);
 
     this.autoExpand(this.editor); // Set editor to autoexpand
     this.elem.css("display", "none"); // Hide elem
@@ -103,6 +104,7 @@ class InlineEditor {
     resetTransitions();
     active_editor = null;
     if (this.editor) {
+      window.SharedFiles?.cancelAttachments?.(this.editor[0]);
       this.editor.remove();
     }
     this.editor = null;
@@ -123,9 +125,12 @@ class InlineEditor {
   }
 
   saveEdit() {
-    if (!this.editor || this.saving) return false;
+    if (!this.editor || this.saving || window.SharedFiles?.attachmentsPending?.(this.editor[0])) return false;
     var editor = this.editor;
     var content = editor.val();
+    if (this.elem.data("editable") === "body" && typeof SharedFiles !== "undefined") {
+      content = SharedFiles.portableText(content);
+    }
     this.saving = true;
     $(".editbar .save").addClass("loading");
     this.saveContent(this.elem, content, (content_html) => {

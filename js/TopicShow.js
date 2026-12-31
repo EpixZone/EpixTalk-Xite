@@ -406,7 +406,9 @@ class TopicShow {
     // Gecko) and breaks scroll anchoring.
     if (elem.data("rendered_body") !== comment.body) {
       elem.data("rendered_body", comment.body);
-      $(".body:not(.editor)", elem).html(Text.toMarked(comment.body, {}));
+      const body = $(".body:not(.editor)", elem);
+      body.html(Text.toMarked(comment.body, { sanitize: true }));
+      window.SharedFiles?.mount(body[0]);
     }
     $(".user_name", elem).text(display_name).css({"color": Text.toColor(user_name || "anonymous")}).attr("title", comment.user_address);
     $(".user_name", elem).css("cursor", "pointer").off("click").on("click", function() {
@@ -473,13 +475,14 @@ class TopicShow {
   }
 
   submitComment() {
+    if (window.SharedFiles?.attachmentsPending?.($("#comment_body")[0])) return false;
     if (!User.requireXid(() => this.submitComment())) {
       return false;
     }
     if (!this.follow.feeds["Comments in this topic"][1].hasClass("selected")) {
       this.follow.feeds["Comments in this topic"][1].trigger("click");
     }
-    var body = $(".comment-new #comment_body").val().trim();
+    var body = SharedFiles.portableText($(".comment-new #comment_body").val().trim());
     if (!body) {
       $(".comment-new #comment_body").focus();
       return;
@@ -499,6 +502,7 @@ class TopicShow {
       $(".comment-new .button-submit").removeClass("loading");
       if (res) {
         this.log("File written");
+        window.SharedFiles?.cancelAttachments?.($("#comment_body")[0]);
         Page.refreshForum("comments");
         $(".comment-new #comment_body").val("").delay(600).animate({"height": 72}, {"duration": 1000, "easing": "easeInOutCubic"});
       }

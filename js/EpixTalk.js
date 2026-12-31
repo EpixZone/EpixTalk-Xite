@@ -432,6 +432,7 @@ class EpixTalk extends EpixFrame {
   }
 
   stopForumViews() {
+    window.SharedFiles?.cancelAttachments?.(document);
     for (let view of Object.values(this.forum_views)) view.watch.unsubscribe();
     this.forum_views = {};
   }
@@ -471,6 +472,7 @@ class EpixTalk extends EpixFrame {
       var merged = Object.assign({}, this.site_info, site_info);
       // A new certificate without a directory falls back to its own address.
       if (merged.cert_user_id !== this.site_info.cert_user_id || merged.auth_address !== this.site_info.auth_address) {
+        window.SharedFiles?.cancelAttachments?.(document);
         merged.xid_directory = site_info.xid_directory;
       }
       if (site_info.content && !site_info.content.settings && this.site_info.content?.settings) {

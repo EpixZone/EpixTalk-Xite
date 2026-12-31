@@ -51,7 +51,7 @@
 
   document.addEventListener("error", (event) => {
     const image = event.target;
-    if (!image.matches?.(".body img") || !image.isConnected) return;
+    if (!image.matches?.(".body img") || !image.isConnected || image.classList?.contains("lockr-media")) return;
     let url;
     try { url = new URL(image.src); } catch (e) { return; }
     if (!/^https?:$/.test(url.protocol)) return;

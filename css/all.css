@@ -889,6 +889,11 @@ a.topic-search-button.nolink:active, a.topic-new-link.nolink:active {
 	opacity: 0.6; transition: opacity 0.2s; border: none; text-decoration: none; color: var(--epix-text-mid)
 }
 .editable-edit:hover { opacity: 1; border: none }
+/* The attachment controls belong above the inline editing backdrop. */
+textarea.editor + .epix-attachments {
+	position: relative; z-index: 900; background: var(--epix-surface);
+	border-radius: 8px; padding: 4px 8px;
+}
 .editor {
 	width: auto; display: block; overflow: hidden; resize: none; border: none; box-sizing: border-box;
 	z-index: 900; position: relative; max-height: none !important; white-space: pre-wrap !important;
@@ -1214,3 +1219,315 @@ body.has-branding.theme-dark { --epix-link: var(--branding-link-dark); --epix-fo
 .admin-branding-status { min-height: 1.5em; }
 .head .logo { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .head .logo img { object-fit: contain; flex-shrink: 0; }
+
+/* Opt-in shared file previews. Hosts can override the Epix theme tokens. */
+.lockr-picture {
+  display: block; max-width: 100%; height: auto; aspect-ratio: 1; margin: 8px 0;
+  border-radius: 8px; background: var(--epix-surface-2, transparent); object-fit: contain
+}
+.lockr-card {
+  container: epix-file / inline-size; display: grid; gap: 8px; max-width: 640px; margin: 12px 0; padding: 9px 12px;
+  border-radius: 12px; border: 1px solid var(--epix-border, currentColor);
+  background: var(--epix-surface-2, transparent); color: var(--epix-text, inherit); text-align: left;
+  grid-template-columns: minmax(0, 1fr); white-space: normal; overflow-wrap: anywhere
+}
+.lockr-viewer .pdf-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px }
+.lockr-header {
+  position: relative; display: grid; align-items: center; min-width: 0;
+  grid-template-columns: minmax(0,1fr) auto auto; gap: 3px
+}
+.lockr-heading { min-width: 0; display: flex; gap: 9px; align-items: center }
+.lockr-type { flex: none; color: var(--epix-link,inherit) }
+.lockr-icon { display: block; width: 20px; height: 20px; pointer-events: none }
+.lockr-title { font-weight: 600; unicode-bidi: isolate; min-width: 0; line-height: 1.4 }
+.lockr-actions { display: contents }
+.lockr-options { display: flex; justify-self: end }
+.lockr-header:has(.lockr-toggle[aria-expanded=false]) {
+  grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); gap: 8px
+}
+.lockr-toggle[aria-expanded=false] { grid-column: 2; grid-row: 1; justify-self: center }
+@container epix-file (max-width: 420px) {
+  .lockr-header:has(.lockr-toggle[aria-expanded=false]) { grid-template-columns: minmax(0,1fr) auto }
+  .lockr-toggle[aria-expanded=false] { grid-row: 2; grid-column: 1 / -1 }
+}
+.lockr-header button.lockr-more, .lockr-header button.lockr-toggle {
+  display: inline-grid; place-items: center; min-width: 32px; height: 32px; width: auto;
+  position: relative; border: 0; padding: 0; margin: 0; border-radius: 8px; cursor: pointer;
+  color: inherit; background: transparent; box-shadow: none; font: 600 13px/1.3 system-ui,sans-serif
+}
+.lockr-header button.lockr-toggle[aria-expanded=false] {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 15px;
+  min-height: 34px; color: var(--epix-link,inherit); border: 1px solid var(--epix-border-strong,#8997a5);
+  background: var(--epix-surface,transparent)
+}
+.lockr-header .lockr-toggle .lockr-icon { width: 17px; height: 17px }
+.lockr-header button.lockr-toggle[aria-expanded=false]:enabled:hover {
+  border-color: currentColor; background: color-mix(in srgb,currentColor 9%,transparent)
+}
+.lockr-header button.lockr-toggle[aria-expanded=true]::before,
+.lockr-header button.lockr-toggle[aria-expanded=true]::after {
+  content: ""; position: absolute; width: 16px; height: 2px; border-radius: 2px;
+  background: currentColor; transform: rotate(45deg)
+}
+.lockr-header button.lockr-toggle[aria-expanded=true]::after { transform: rotate(-45deg) }
+.lockr-header button.lockr-more::before {
+  content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor;
+  box-shadow: -6px 0 currentColor, 6px 0 currentColor
+}
+.lockr-header button:is(.lockr-toggle,.lockr-more):enabled:hover, .lockr-header button.lockr-more[aria-expanded=true] {
+  color: var(--epix-link,inherit); background: var(--epix-border,#8193a130)
+}
+.lockr-header button.lockr-toggle[aria-expanded=true]:hover { background: #ec5f6121; color: var(--epix-danger,#d44b50) }
+.lockr-header button:focus-visible, .lockr-header a:focus-visible {
+  outline: 2px solid var(--epix-link,currentColor); outline-offset: 2px
+}
+.lockr-header button:disabled { opacity: .55; cursor: wait }
+.lockr-header .lockr-menu {
+  display: grid; gap: 7px; position: absolute; right: 0; top: calc(100% + 4px); z-index: 10;
+  box-sizing: border-box; width: min(100%,310px); padding: 12px 14px; border-radius: 10px;
+  background: var(--epix-surface,Canvas); color: var(--epix-text,CanvasText);
+  border: 1px solid var(--epix-border,#8193a154); box-shadow: 0 5px 22px #101c3024; cursor: auto
+}
+.lockr-header .lockr-menu[hidden], .lockr-filename:empty { display: none }
+.lockr-header .lockr-filename { font-size: 13px; line-height: 1.4; unicode-bidi: isolate }
+.lockr-header .lockr-address {
+  user-select: all; font: 12px/1.5 ui-monospace,monospace; color: var(--epix-text-mid,inherit);
+  white-space: normal; overflow-wrap: anywhere; direction: ltr; cursor: text
+}
+.lockr-header .lockr-link { padding-top: 8px; border-top: 1px solid var(--epix-border,#8193a154); font-weight: 600 }
+.lockr-menu button.lockr-thumbnail-toggle {
+  justify-self: start; padding: 4px 0; background: transparent; border: 0; cursor: pointer;
+  color: var(--epix-link,inherit); font: 600 13px/1.5 system-ui,sans-serif
+}
+.lockr-menu button.lockr-thumbnail-toggle:hover { text-decoration: underline }
+.lockr-viewer img.lockr-thumbnail { max-width: min(100%,320px); max-height: min(45vh,240px); border-radius: 6px }
+.lockr-link, .lockr-viewer .pdf-controls, .lockr-status { font-size: 13px; line-height: 1.5 }
+.lockr-status { color: var(--epix-text-mid, inherit) }
+.lockr-status:empty, .lockr-viewer:empty { display: none }
+.lockr-viewer video, .lockr-viewer img, .lockr-viewer audio {
+  display: block; margin: auto; max-width: 100%; max-height: 65vh; object-fit: contain
+}
+.lockr-viewer video, .lockr-viewer audio, .lockr-viewer canvas { width: 100% }
+.lockr-viewer .pdf-controls { justify-content: center; margin-bottom: 10px }
+.lockr-viewer button { padding: 6px 10px; color: inherit; background: var(--epix-surface, transparent); border: 1px solid var(--epix-border, currentColor); border-radius: 6px }
+.lockr-viewer button:disabled { opacity: .5 }
+
+/* Embedded EpixPlayer. All controls stay inside the preview's own card. */
+.epix-playback {
+  --ep-accent: #53dece; display: block; width: 100%; min-width: 0; overflow: hidden;
+  color-scheme: dark; border-radius: 12px; color: #f2f7fb; background: #101923;
+  direction: ltr; font: 13px/1.45 system-ui,sans-serif; font-variant-numeric: tabular-nums;
+  text-align: left; letter-spacing: normal; white-space: normal
+}
+.epix-playback *, .epix-playback { box-sizing: border-box }
+.epix-playback [hidden] { display: none !important }
+.epix-playback .ep-stage video { margin: 0; border-radius: 0; width: 100%; background: black }
+.epix-playback button, .epix-playback select { text-transform: none; letter-spacing: normal }
+/* Inline audio and video controls adapted from DeFlix's EpixPlayer. */
+.epix-playback .ep-stage { display: block; position: relative; min-width: 0 }
+.epix-playback .ep-stage video:not([controls]) { cursor: pointer }
+.epix-playback .ep-stage audio:not([controls]) {
+  display: block; position: absolute; width: 1px; height: 1px; margin: 0;
+  clip-path: inset(50%); overflow: hidden; pointer-events: none
+}
+.epix-playback .ep-controls {
+  display: block; box-sizing: border-box; width: 100%; padding: 4px 14px 10px;
+  container-type: inline-size; direction: ltr; color: #f2f7fb
+}
+.epix-playback .ep-toolbar, .epix-playback .ep-transport, .epix-playback .ep-tools {
+  display: flex; align-items: center; gap: 4px
+}
+.epix-playback .ep-toolbar { flex-wrap: wrap; gap: 6px 10px }
+.epix-playback .ep-tools { margin-left: auto }
+.epix-playback .ep-time { font: 500 13px/1.4 system-ui,sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap }
+.epix-playback .ep-controls button, .epix-playback .ep-stage button.ep-badge {
+  cursor: pointer; color: inherit; padding: 0; margin: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; flex: none; width: 34px; height: 34px; min-width: 0;
+  background: transparent; box-shadow: none
+}
+.epix-playback .ep-controls button:hover:enabled { background: #ffffff1a }
+.epix-playback .ep-controls button.ep-play,
+.epix-playback .ep-controls button.ep-play:hover:enabled {
+  width: 44px; height: 44px; background: transparent
+}
+.epix-playback .ep-controls button:disabled { cursor: default; opacity: .48 }
+.epix-playback .ep-stage button.ep-badge {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  width: clamp(56px,16%,80px); height: auto; aspect-ratio: 1; background: #070e1de6; border: 1px solid #d5f4ff40;
+  box-shadow: 0 4px 20px #0005; transition: border-color .18s, box-shadow .18s
+}
+.epix-playback .ep-stage button.ep-badge:is(:hover,:focus-visible) {
+  border-color: #a5f4fa99; box-shadow: -5px 3px 22px #31bdc64d, 5px -3px 22px #984be447, 0 4px 20px #0006
+}
+.epix-playback .ep-controls button[hidden], .epix-playback .ep-stage button.ep-badge[hidden] { display: none }
+.epix-playback .ep-controls button svg, .epix-playback .ep-stage .ep-badge svg { display: block; width: 21px; height: 21px; pointer-events: none }
+.epix-playback .ep-controls .ep-transport button:is(.ep-back,.ep-forward) svg { width: 26px; height: 26px }
+.epix-playback .ep-controls .ep-play svg.ep-mark { width: 38px; height: 38px }
+.epix-playback .ep-stage .ep-badge svg.ep-mark { width: 72%; height: 72% }
+.epix-playback svg.ep-mark {
+  overflow: visible; transform-origin: center; transition: transform .2s ease, filter .2s ease
+}
+.epix-playback button:is(:hover,:focus-visible) .ep-mark {
+  filter: brightness(1.14) drop-shadow(0 0 6px #55cadd5c)
+}
+@media (prefers-reduced-motion: no-preference) {
+  .epix-playback .ep-mark path { transition: transform .2s cubic-bezier(.2,.85,.32,1.25) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark { transform: scale(1.06) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(2) { transform: translateY(-2.5px) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(3) { transform: translateX(2.5px) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(4) { transform: translateY(2.5px) }
+  .epix-playback button:is(:hover,:focus-visible) .ep-mark path:nth-child(5) { transform: translateX(-2.5px) }
+  .epix-playback button:enabled:active .ep-mark { transform: scale(.94); transition-duration: .08s }
+}
+.epix-playback .ep-track-options {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 9px 14px; border-top: 1px solid #ffffff1c
+}
+.epix-playback .ep-track-options label.ep-picker {
+  display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; max-width: 100%;
+  font: 500 12px/1.4 system-ui,sans-serif; color: #d3e2ed; margin: 0 8px 0 0
+}
+.epix-playback .ep-track-notice:not(:empty) {
+  display: block; color: #ffdf99; font: 500 13px/1.4 system-ui,sans-serif; padding: 2px 14px 10px
+}
+.epix-playback .ep-track-options select, .epix-playback .ep-tools select.ep-speed {
+  color-scheme: dark; padding: 0 4px; margin: 0 4px; width: 66px; height: 32px; min-width: 0;
+  color: #f2f7fb; font: 600 13px/1.2 system-ui,sans-serif; border: none;
+  border-radius: 7px; background-color: #223345; cursor: pointer
+}
+.epix-playback .ep-track-options select {
+  width: auto; max-width: min(220px, 100%); margin: 0; padding: 0 6px
+}
+.epix-playback .ep-track-options select:focus-visible { outline: 2px solid var(--ep-accent) }
+.epix-playback .ep-controls input[type=range] {
+  --ep-fill: 0%; --ep-buffer: none;
+  --ep-track: linear-gradient(to right,var(--ep-accent,#53dece) var(--ep-fill),transparent var(--ep-fill)),var(--ep-buffer),#394a5a;
+  appearance: none; -webkit-appearance: none; width: 100%; min-width: 0; height: 30px;
+  cursor: pointer; background: transparent; border: none; padding: 0; margin: 0;
+  box-shadow: none; display: block; touch-action: pan-y
+}
+.epix-playback .ep-controls input[type=range].ep-volume { width: 72px; margin-right: 6px }
+.epix-playback .ep-controls input[type=range]::-webkit-slider-runnable-track {
+  height: 5px; background: var(--ep-track); border-radius: 5px
+}
+.epix-playback .ep-controls input[type=range]::-moz-range-track {
+  height: 5px; background: var(--ep-track); border-radius: 5px
+}
+.epix-playback .ep-controls input[type=range]::-webkit-slider-thumb {
+  appearance: none; -webkit-appearance: none; width: 13px; height: 13px; margin-top: -4px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 4px #001b
+}
+.epix-playback .ep-controls input[type=range]::-moz-range-thumb {
+  width: 13px; height: 13px; border: none; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px #001b
+}
+.epix-playback .ep-controls :focus-visible, .epix-playback .ep-stage .ep-badge:focus-visible {
+  outline: 2px solid #e3fffb; outline-offset: 2px
+}
+.epix-playback:fullscreen {
+  display: flex; flex-flow: column nowrap; width: 100%; height: 100%; max-width: none;
+  max-height: none; border-radius: 0; overflow-y: auto; background: #101923
+}
+.epix-playback:fullscreen .ep-stage { flex: 1 0 25vh; min-height: 0 }
+.epix-playback:fullscreen .ep-stage video {
+  position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: contain
+}
+.epix-playback:fullscreen .ep-controls { flex: none }
+@container (max-width: 475px) {
+  .epix-playback .ep-controls .ep-tools { width: 100% }
+  .epix-playback .ep-controls .ep-time { margin-left: auto; font-size: 12px }
+  .epix-playback .ep-controls input[type=range].ep-volume { flex: 1 }
+}
+@container (max-width: 265px) {
+  .epix-playback .ep-controls .ep-transport { gap: 0 }
+  .epix-playback .ep-controls .ep-time { font-size: 11px }
+}
+
+.epix-playback .ep-transfer {
+  display: block; background: #192633; padding: 10px 15px 13px; border-top: 1px solid #324050;
+  container-type: inline-size; color: #ebf2f8; flex: none
+}
+.ep-transfer-heading, .ep-footer, .ep-metric {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px
+}
+.ep-transfer-heading { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 6px }
+.ep-signal { display: inline-flex; align-items: end; gap: 2px; height: 14px }
+.ep-signal i { height: 5px; width: 3px; background: #526980; border-radius: 1px }
+.ep-signal i:nth-child(2) { height: 8px }
+.ep-signal i:nth-child(3) { height: 11px }
+.ep-signal i:nth-child(4) { height: 14px }
+.ep-signal i.lit { background: var(--ep-accent) }
+.ep-summary { text-align: right; font-weight: 560; font-size: 12px }
+.epix-playback .ep-transfer button {
+  background: none; border: none; display: inline-flex; align-items: center; gap: 8px; padding: 6px 3px;
+  color: var(--ep-accent); font: 600 13px/1.4 system-ui,sans-serif; white-space: nowrap;
+  margin: 0 0 0 auto; min-height: 30px; cursor: pointer; box-shadow: none
+}
+.epix-playback .ep-transfer button:hover { color: #fff }
+.epix-playback .ep-transfer button.ep-close-transfer {
+  font: 22px/1 system-ui,sans-serif; padding: 2px 7px; margin: 0; color: #b9c9d9
+}
+.epix-playback .ep-transfer button.ep-close-transfer:hover { color: #fff }
+.epix-playback button.ep-transfer-toggle, .epix-playback .ep-controls button.ep-transfer-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 20px;
+  padding: 4px 10px; margin: 0 7px 0 0; width: auto; height: 29px; white-space: nowrap; cursor: pointer;
+  border: 1px solid #ffffff3d; background: transparent; color: #c5d2de; font: 500 12px/1.3 system-ui,sans-serif
+}
+.epix-playback .ep-controls .ep-transfer-toggle:is(:hover:enabled,[aria-expanded=true]) {
+  border-color: var(--ep-accent); color: #fff; background: #43d4c613
+}
+.epix-playback .ep-transfer-toggle.waiting .ep-signal i.lit { background: #ffc25a }
+.epix-playback .ep-transfer-toggle.waiting .ep-state { color: #ffc25a }
+@container (max-width: 545px) {
+  .epix-playback .ep-controls button.ep-transfer-toggle { padding: 4px 8px; margin-right: 1px }
+  .epix-playback .ep-transfer-toggle .ep-state { display: none }
+}
+@container (max-width: 215px) {
+  .epix-playback .ep-controls input[type=range].ep-volume { display: none }
+}
+.epix-playback .ep-transfer canvas { display: block; max-width: 100%; width: 100%; margin: 5px 0 0; height: 14px; background: transparent }
+.epix-playback .ep-transfer canvas.ep-spark { height: 37px; background-color: #111c28; border-radius: 5px }
+.ep-transfer-panel, .ep-verdict, .ep-chart-title, .ep-peers, .ep-list-title, .ep-peer { display: block }
+.ep-transfer-panel { font-size: 12px; color: #b9c9d9 }
+.ep-legend { display: flex; flex-wrap: wrap; gap: 4px 13px; margin: 8px 0 12px }
+.ep-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px }
+.ep-verdict { padding: 9px 11px; border-radius: 7px; background: #133d41; color: #aefff3; margin: 10px 0 }
+.ep-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 24px }
+.ep-metric { border-bottom: 1px solid #304051; padding: 6px 0 }
+.ep-value { color: #f1f6fb; text-align: right; font-weight: 600 }
+.ep-chart-title, .ep-peers { margin-top: 14px }
+.ep-list-title { color: #f1f6fb; font-size: 13px; margin-bottom: 5px }
+.ep-peer { padding: 3px 0 }
+.ep-footer { margin-top: 12px; border-top: 1px solid #394857; padding-top: 9px }
+.ep-scope { color: #acbed2; font-size: 11px }
+@container (max-width: 490px) {
+  .ep-transfer .ep-metrics { grid-template-columns: minmax(0,1fr) }
+}
+@container (max-width: 290px) {
+  .ep-transfer .ep-summary { font-size: 11px; text-wrap: balance }
+}
+/* End of shared media player */
+
+/* Lockr attachment controls */
+.epix-attachments {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px;
+  min-width: 0; margin: 6px 0 8px; font: inherit; font-size: 13px; line-height: 1.4;
+  color: var(--epix-text, inherit); text-align: left; white-space: normal;
+}
+.epix-attachments > button {
+  display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 6px 10px;
+  min-height: 32px; max-width: 100%; width: auto; height: auto; position: static;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 8px;
+  background: color-mix(in srgb, currentColor 4%, transparent); color: inherit;
+  box-shadow: none; cursor: pointer; text-transform: none; font: inherit; font-weight: 600;
+}
+.epix-attachments > button:hover { background: color-mix(in srgb, currentColor 10%, transparent) }
+.epix-attachments > button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }
+.epix-attachments > .epix-attach-cancel { text-decoration: underline; border-color: transparent; background: transparent }
+.epix-attachments > [hidden] { display: none }
+.epix-attachments .epix-attach svg {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.epix-attachments > [role=status] { overflow-wrap: anywhere }
+.epix-attachments > [role=status]:empty { display: none }
+.epix-attachments > progress { width: 92px; max-width: 100%; height: 6px; accent-color: #7566e6 }

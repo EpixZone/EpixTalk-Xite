@@ -623,8 +623,8 @@ class TopicList {
     $(".title .title-link, a.image, .comment-num", elem).attr("href", "?Topic:" + topic_uri + "/" + title_hash);
     elem.data("topic_uri", topic_uri);
 
-    // Get links in body
-    var body = topic.body;
+    // Recognize older Lockr posts before classifying trailing web links.
+    var body = typeof SharedFiles === "undefined" ? topic.body : SharedFiles.portableText(topic.body);
     var url_match = body.match(/http[s]{0,1}:\/\/[^"', \r\n)$]+/);
     if (topic.type === "group") { // Group type topic
       $(elem).addClass("topic-group");
@@ -651,22 +651,21 @@ class TopicList {
     var render_key = type + "|" + topic_list_mode + "|" + body;
     if (elem.data("rendered_body_key") !== render_key) {
       elem.data("rendered_body_key", render_key);
-      if (type === "show") {
-        $(".body:not(.editor)", elem).html(Text.toMarked(body, {}));
-      } else {
+      if (type !== "show") {
         // Remove any previous mode class
         elem[0].className = elem[0].className.replace(/\b\w+-mode\b/g, "").trim();
         elem.addClass(topic_list_mode + "-mode");
-
-        if (topic_list_mode === "tiny" || topic_list_mode === "brief") {
-          $(".body:not(.editor)", elem).text("");
-        } else if (topic_list_mode === "full") {
-          $(".body:not(.editor)", elem).html(Text.toMarked(body, {}));
-        } else {
-          // normal: single truncated line
-          var preview = body.replace(/[\n\r]+/g, " ").trim();
-          $(".body:not(.editor)", elem).html(Text.toMarkedInline(preview, {"sanitize": true}));
-        }
+      }
+      const target = $(".body:not(.editor)", elem);
+      if (type === "show" || topic_list_mode === "full") {
+        target.html(Text.toMarked(body, { sanitize: true }));
+        window.SharedFiles?.mount(target[0]);
+      } else if (topic_list_mode === "tiny" || topic_list_mode === "brief") {
+        target.text("");
+      } else {
+        // normal: single truncated line
+        var preview = body.replace(/[\n\r]+/g, " ").trim();
+        target.html(Text.toMarkedInline(preview, { sanitize: true }));
       }
     }
 
@@ -777,12 +776,13 @@ class TopicList {
   }
 
   submitCreateTopic() {
+    if (window.SharedFiles?.attachmentsPending?.($("#topic_body")[0])) return false;
     if (!User.requireXid(() => this.submitCreateTopic())) {
       return false;
     }
 
     var title = $(".topic-new #topic_title").val().trim();
-    var body = $(".topic-new #topic_body").val().trim();
+    var body = SharedFiles.portableText($(".topic-new #topic_body").val().trim());
     if (!title) return $(".topic-new #topic_title").focus();
 
     $(".topic-new .button-submit").addClass("loading");
@@ -805,6 +805,7 @@ class TopicList {
     User.createRecord("topics", topic, (res) => {
       $(".topic-new .button-submit").removeClass("loading");
       if (!res) return;
+      window.SharedFiles?.cancelAttachments?.($("#topic_body")[0]);
       $(".topic-new").slideUp();
       $(".topic-new-link").slideDown();
       var user_dir = Page.site_info.xid_directory || Page.site_info.auth_address;

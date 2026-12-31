@@ -135,7 +135,8 @@ class UserProfile {
         // Strip reply quote lines
         body = body.replace(/^[ ]*>.*$/gm, "").trim();
         if (body.length > 200) body = body.substring(0, 200) + "...";
-        $(".profile-comment-body", elem).html(Text.toMarked(body, {"sanitize": true}));
+        const target = $(".profile-comment-body", elem).html(Text.toMarked(body, {"sanitize": true}));
+        window.SharedFiles?.mount(target[0]);
         $(".profile-comment-added", elem).text(Time.since(comment.added));
         elem.appendTo(".profile-comments");
       }
