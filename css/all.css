@@ -385,9 +385,9 @@ input.text:focus, textarea:focus { border-color: var(--epix-focus); outline: non
 .feed-follow:active { border-color: var(--epix-focus) }
 .feed-follow.following { color: var(--epix-link) }
 .forum-navigation { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
-.forum-navigation > .list-heading, .forum-navigation > .topic-heading { display: none }
+.list-heading, .topic-heading { display: none }
 .page-main .list-heading, .page-topics .list-heading, .page-topic .topic-heading { display: contents }
-.forum-navigation .topics-title, .forum-navigation .topic-title { margin: 0 }
+.forum-headings .topics-title, .forum-headings .topic-title { margin: 0 }
 .forum-navigation .feed-follow { margin-left: 0 }
 
 /* Sort + display-mode segmented controls */
@@ -1100,7 +1100,16 @@ textarea.editor + .epix-attachments {
 	.head { padding-right: 88px }
 }
 
+/* Keep Follow and Admin together. On narrow screens the title and xID
+   keep the available space above the actions. */
+@media only screen and (min-width: 801px) {
+	.head { flex-wrap: nowrap }
+	.forum-navigation { margin-left: auto; flex-shrink: 0 }
+	.xid-tag, .xid-fab { flex-shrink: 0 }
+}
+
 @media only screen and (max-width: 800px) {
+	.forum-navigation { order: 1; flex-basis: 100% }
 	.menu, .menu.visible { position: absolute; left: unset !important; right: 20px }
 }
 
