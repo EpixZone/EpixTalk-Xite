@@ -123,6 +123,29 @@ epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu/
 - **File:** `data/users/epix_talk.db`
 - **Tables:** `topic`, `topic_vote`, `comment`, `comment_vote`, `report`
 
+## Signing forum records
+
+Epix Talk passes the destination merge file to `recordSign` for each topic,
+comment, vote, report, moderation action and legacy import. The node binds the
+record to that file and forum in `ctx`. When the node advertises
+`serverInfo.hybrid_record_signing`, Talk requires the returned ML-DSA-65 proof
+alongside the secp256k1 signature. The node verifies both during the merge.
+
+When the forum accepts a path-bound classical signature, Talk identifies the
+signature used for that record. A missing context, missing required proof or
+signing error stops the write. Talk never retries without the path. Existing
+signed versions remain in their collections.
+
+A second device linked to the same xID can edit or delete topics and comments
+when the node supports `xid_record_edits`. Its edit carries the original
+post ID and references the creator's signature. Sync the forum first so the
+device can find the original version.
+
+The forum's per-collection size limits cover the full signed history, including
+edits and deletions. Each hybrid proof adds about 7 KiB. Check the
+`merge_files` allowances in `data/users/content.json` when planning capacity.
+Changing those limits requires publishing an updated signed user policy.
+
 ## Live updates
 
 The topic list, discussion and comments use EpixFrame’s `watchDbQuery`.
