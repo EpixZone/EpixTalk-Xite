@@ -517,6 +517,9 @@ class User {
         return fail("The signature must match this forum and file. Please update EpixNet.");
       }
       if (target.signer !== Page.site_info.auth_address || signed.author !== target.signer) return fail(identityError);
+      if (record.xid_edit_of && (signed.post_id !== record.post_id || signed.xid_edit_of !== record.xid_edit_of)) {
+        return fail("The signed edit did not match the original post.");
+      }
       if ((target.hybrid || signed.epix_record_proof !== undefined) && !this.hasRecordProof(signed)) {
         return fail("Missing or incomplete ML-DSA proof. Please update EpixNet.");
       }
@@ -628,35 +631,48 @@ class User {
     this.signAndSaveRecord(this.recordTarget(collection), record, cb);
   }
 
-  // Edit or DELETE (tombstone) an existing nonce-based item found by an app id
-  // field (topic_id / comment_id). Carries the item's immutable origin
-  // (nonce/date_added) forward so the node re-derives the SAME post_id and the
-  // merge supersedes the prior version; a delete writes a signed tombstone.
-  // cb(true/false); cb(false) if no such item is present locally.
+  // The creator can reconstruct the ID from its nonce and timestamp. Other
+  // linked devices have different keys and need the creator's signed version.
+  editOrigin(target, latest, versions) {
+    const creator = latest.xid_edit_of === undefined ? latest :
+      versions.find(row => row.sign === latest.xid_edit_of && row.xid_edit_of === undefined);
+    if (!creator?.author || !creator.sign || creator.deleted || latest.deleted ||
+        creator.post_id !== latest.post_id || creator.nonce !== latest.nonce || creator.date_added !== latest.date_added) {
+      return {error: "Could not confirm the original post. Sync this forum and try again."};
+    }
+    if (creator.epix_record_proof || latest.epix_record_proof) target.hybrid = true;
+    if (creator.author === target.signer) return {};
+    if (target.directory !== Page.site_info.xid_directory || !Number.isSafeInteger(creator.post_id) ||
+        Page.server_info?.xid_record_edits !== true) {
+      return {error: "Use the original posting device or a node that supports linked xID edits."};
+    }
+    return {post_id: creator.post_id, xid_edit_of: creator.sign};
+  }
+
+  // A new version supersedes the latest clock without copying old signatures.
   editRecordById(collection, id_field, id_value, changes, deleted, cb) {
     const target = this.recordTarget(collection);
-    this.getRecords(target, (container) => {
-      var maxClock = 0, orig = null;
-      container.post.forEach((r) => {
-        if (r[id_field] === id_value) {
-          if (r.clock > maxClock) maxClock = r.clock;
-          if (!orig || (r.clock || 0) >= (orig.clock || 0)) orig = r;
-        }
-      });
-      if (!orig) { if (cb) cb(false); return; }
-      var record = {};
-      var skip = {author: 1, sign: 1, ctx: 1, epix_record_proof: 1, clock: 1, supersedes: 1, deleted: 1, moderated: 1, post_id: 1};
-      for (var k in orig) if (!skip[k]) record[k] = orig[k]; // keep nonce, date_added, app fields
-      record["clock"] = Math.max(maxClock + 1, Date.now());
-      record["supersedes"] = maxClock;
-      record["deleted"] = deleted === true;
-      if (deleted === true) {
-        record["body"] = ""; // a tombstone may carry no body
-      } else {
-        for (var c in changes) if (changes[c] !== undefined) record[c] = changes[c];
-        record["modified"] = Math.floor(Date.now() / 1000);
+    this.getRecords(target, container => {
+      const versions = container.post.filter(row => row[id_field] === id_value);
+      const latest = versions.reduce((best, row) => !best || row.clock >= best.clock ? row : best, null);
+      if (!latest) return cb?.(false);
+      const record = this.editOrigin(target, latest, versions);
+      if (record.error) {
+        Page.cmd("wrapperNotification", ["error", record.error]);
+        return cb?.(false);
       }
-      if (orig?.epix_record_proof) target.hybrid = true;
+      const skip = new Set(["author", "sign", "ctx", "epix_record_proof", "clock", "supersedes",
+        "deleted", "moderated", "post_id", "xid_edit_of"]);
+      for (const key of Object.keys(latest)) if (!skip.has(key)) record[key] = latest[key];
+      record.clock = Math.max(latest.clock + 1, Date.now());
+      record.supersedes = latest.clock;
+      record.deleted = deleted === true;
+      if (record.deleted) {
+        record.body = "";
+      } else {
+        for (const key of ["body", "title"]) if (changes[key] !== undefined) record[key] = changes[key];
+        record.modified = Math.floor(Date.now() / 1000);
+      }
       this.signAndSaveRecord(target, record, cb);
     });
   }

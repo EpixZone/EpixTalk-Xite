@@ -136,6 +136,11 @@ signature used for that record. A missing context, missing required proof or
 signing error stops the write. Talk never retries without the path. Existing
 signed versions remain in their collections.
 
+A second device linked to the same xID can edit or delete topics and comments
+when the node supports `xid_record_edits`. Its edit carries the original
+post ID and references the creator's signature. Sync the forum first so the
+device can find the original version.
+
 The forum's per-collection size limits cover the full signed history, including
 edits and deletions. Each hybrid proof adds about 7 KiB. Check the
 `merge_files` allowances in `data/users/content.json` when planning capacity.

@@ -153,6 +153,60 @@ for (const deleted of [false, true]) {
   }
 }
 
+for (const deleted of [false, true]) {
+  test("another linked device keeps the creator's post ID and signature, deleted=" + deleted, () => {
+    const creator = {...original, author: "epix1creator", sign: "creator"};
+    const h = setup({existing: [creator]});
+    h.Page.server_info.xid_record_edits = true;
+    h.user.editRecordById("comments", "comment_id", 3, {body: "Changed"}, deleted, h.done);
+    const record = checkRecord(h, "comments");
+    assert.equal(record.post_id, creator.post_id);
+    assert.equal(record.xid_edit_of, creator.sign);
+    assert.equal(record.deleted, deleted);
+    assert.equal(record.body, deleted ? "" : "Changed");
+  });
+}
+
+test("later edits use the original post instead of chaining signatures across devices", () => {
+  const other = {...original, author: "epix1other", sign: "another", xid_edit_of: original.sign, clock: 12};
+  for (const creator of [true, false]) {
+    const anchor = creator ? original : {...original, author: "epix1creator"};
+    const h = setup({existing: [other, anchor]});
+    h.Page.server_info.xid_record_edits = true;
+    h.user.editRecordById("comments", "comment_id", 3, {body: "Again"}, false, h.done);
+    const record = checkRecord(h, "comments");
+    assert.equal(record.supersedes, other.clock);
+    assert.equal(record.xid_edit_of, creator ? undefined : anchor.sign);
+    if (!creator) assert.equal(record.post_id, original.post_id);
+  }
+});
+
+test("an unavailable creator or unsupported linked edit stops before signing", () => {
+  const creator = {...original, author: "epix1creator"};
+  const orphan = {...original, xid_edit_of: "unknown"};
+  for (const record of [creator, orphan]) {
+    const h = setup({existing: [record]});
+    h.Page.server_info.xid_record_edits = record === orphan;
+    h.user.editRecordById("comments", "comment_id", 3, {}, true, h.done);
+    assert.deepEqual(h.completed, [false]);
+    assert.equal(h.commands("recordSign").length, 0);
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.notifications[0][0], "error");
+  }
+});
+
+test("a linked edit must retain its original signature and numeric ID after signing", () => {
+  for (const replacement of [{xid_edit_of: "wrong"}, {post_id: 123}]) {
+    const h = setup({existing: [{...original, author: "epix1creator"}],
+      beforeReply: record => Object.assign(record, replacement)});
+    h.Page.server_info.xid_record_edits = true;
+    h.user.editRecordById("comments", "comment_id", 3, {body: "Edited"}, false, h.done);
+    assert.deepEqual(h.completed, [false]);
+    assert.deepEqual(h.writes, []);
+    assert.match(h.notifications[0][1], /original post/);
+  }
+});
+
 test("moderation signs for the targeted author's folder and publishes only their manifest", () => {
   const h = setup({ existing: [{ ...original, author: "epix1other" }] });
   h.user.moderateDelete("other.epix", "comments", "comment_id", 3, h.done);
