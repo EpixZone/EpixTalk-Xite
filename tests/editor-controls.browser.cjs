@@ -321,6 +321,53 @@ test("a canceled delete releases the object for another edit", async t => {
   assert.equal(await page.locator(".topic-full textarea.editor").count(), 1);
 });
 
+test("the active Follow control fits between the forum title and xID on desktop", async t => {
+  const page = await fixture(t);
+  await page.addScriptTag({ path: path.join(source, "js/utils/Follow.js") });
+  await page.evaluate(() => {
+    $(".head").append('<a class="xid-tag"><img alt=""><span>styromaniac.epix</span></a>');
+    Page.cmd = (command, params, callback) => {
+      if (command === "feedListFollow") callback({});
+      if (command === "feedFollow") window.savedFeeds = params[0];
+    };
+    TopicShow.initFollowButton();
+  });
+  const follow = page.locator(".feed-follow:visible");
+  await follow.click();
+  assert.deepEqual(await page.evaluate(() => savedFeeds["Comments in this topic"][1]), ["42_alice.epix"]);
+  await follow.click();
+  await page.locator(".menu.visible .menu-item.selected").waitFor();
+  await page.locator(".menu.visible .menu-item.selected").click();
+  assert.deepEqual(await page.evaluate(() => savedFeeds), {});
+  await follow.click();
+
+  for (const [route, width, title] of [
+    ["topic", 1920, "Epix Talk"], ["main", 1280, "Community"], ["topics", 1024, "T".repeat(80)]
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(({ route, title }) => {
+      $("body").removeClass("page-main page-topics page-topic").addClass("page-" + route);
+      $(".logo-title").text(title);
+      if (route === "main") TopicList.initFollowButton();
+    }, { route, title });
+    assert.equal(await follow.count(), 1);
+    assert.equal(await follow.evaluate(el => el.classList.contains("feed-follow-show")), route === "topic");
+    const logo = await page.locator(".logo").boundingBox();
+    const badge = await page.locator(".xid-tag").boundingBox();
+    const button = await follow.boundingBox();
+    assert.ok(logo.x + logo.width < button.x && button.x + button.width < badge.x, route + " Follow fits between the logo and xID");
+    const middle = box => box.y + box.height / 2;
+    assert.ok(Math.abs(middle(button) - middle(logo)) < 1 && Math.abs(middle(button) - middle(badge)) < 1);
+  }
+  await page.setViewportSize({ width: 320, height: 740 });
+  const badge = await page.locator(".xid-tag").boundingBox();
+  const button = await follow.boundingBox();
+  assert.ok(button.y >= badge.y + badge.height && button.x === badge.x, "narrow headers wrap and align left");
+  assert.ok(button.x + button.width <= 320);
+  await page.evaluate(() => { $("body").removeClass("page-topics").addClass("page-user"); });
+  assert.equal(await follow.count(), 0);
+});
+
 test("mobile admin navigation leaves the forum title readable and keeps Follow beside Admin", async t => {
   const page = await fixture(t, { admin: true });
   await page.setViewportSize({ width: 390, height: 844 });
