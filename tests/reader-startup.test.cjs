@@ -16,7 +16,7 @@ function forum(name) {
   let retry;
   const element = {
     on() { return this; }, css() { return this; }, addClass() { return this; },
-    removeClass() { return this; }, text() { return this; }, each() {},
+    removeClass() { return this; }, hasClass() { return false; }, text() { return this; }, each() {},
     appendTo() { return this; }, one(event, cb) { retry = cb; }
   };
   const context = vm.createContext({
@@ -58,6 +58,15 @@ function forum(name) {
   take("siteInfo").cb(identity(name));
   return {Page, User, Moderation, take, tick, retry: () => retry(), pending, progress, routes};
 }
+
+test("the Markdown editor is ready before the wrapper can open a topic", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../index.html"), "utf8");
+  const scripts = Array.from(html.matchAll(/<script src="([^"]+)"/g), match => match[1]);
+  const files = scripts.indexOf("js/utils/SharedFiles.js");
+  const editor = scripts.indexOf("js/utils/MarkdownEditor.js");
+  assert.ok(files >= 0 && files < editor, "the editor installs the shared file paste handler");
+  assert.ok(editor < scripts.indexOf("js/EpixTalk.js"), "EpixTalk connects to the wrapper immediately");
+});
 
 test("a reader with a local address but no cert skips votes and waits for all moderation inputs", () => {
   const h = forum();

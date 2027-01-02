@@ -7,6 +7,12 @@ var MDE_CONFIG = {
   status: false,
   forceSync: true,
   tabSize: 2,
+  previewRender: function(text, preview) {
+    preview.innerHTML = Text.toMarked(text, { sanitize: true });
+    window.SharedFiles?.mount(preview);
+    // EasyMDE must keep the mounted elements and their event handlers.
+    return null;
+  },
   toolbar: [
     "bold", "italic", "strikethrough", "|",
     "heading", "quote", "code", "|",
@@ -61,11 +67,26 @@ $.fn.trigger = function(event) {
   return _origTrigger.apply(this, arguments);
 };
 
+function convertEditorPaste(cm, change) {
+  if (change.origin !== "paste") return;
+  const pasted = change.text.join("\n");
+  const converted = SharedFiles.portablePaste(cm.getValue(), cm.indexFromPos(change.from), cm.indexFromPos(change.to), pasted);
+  if (converted !== pasted) change.update(change.from, change.to, converted.split("\n"));
+}
+
+// Inline body edits and the plain textarea fallback do not use CodeMirror.
+const bodyEditors = "#topic_body, #comment_body, textarea.editor.body";
+SharedFiles.installPaste(document, bodyEditors);
+SharedFiles.installAttachments?.(document, bodyEditors, {
+  getCodeMirror: editor => editor._mdeInstance?.codemirror
+});
+
 // Create an EasyMDE instance for a textarea, hiding the old markdown-help
 // toggle since EasyMDE has its own built-in guide button.
 function createEditor(textarea, extraConfig) {
   var config = Object.assign({}, MDE_CONFIG, extraConfig || {}, { element: textarea });
   var mde = new EasyMDE(config);
+  mde.codemirror.on("beforeChange", convertEditorPaste);
 
   // Patch val() proxy
   patchVal(textarea, mde);

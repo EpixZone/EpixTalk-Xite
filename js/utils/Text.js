@@ -1,6 +1,10 @@
 (function() {
 class Renderer extends marked.Renderer {
   image(href, title, text) {
+    // Only the verified reader can turn a Lockr reference into an image.
+    if (SharedFiles.acceptsLink(href.replace(/&amp;/g, "&"))) {
+      return `<a href="${href}">${text || href}</a>`;
+    }
     // Sanitize: only allow http/https/data URIs, block javascript: etc.
     if (!/^https?:\/\/|^data:image\//i.test(href)) {
       return `<code>![${text}](${href})</code>`;
@@ -30,7 +34,8 @@ class Text {
     options["gfm"] = true;
     options["breaks"] = true;
     options["renderer"] = window.renderer;
-    text = this.fixReply(text);
+    // Normalize older posts before Markdown can load a sender's local URL.
+    text = this.fixReply(SharedFiles.portableText(text));
     text = marked(text, options);
     text = this.fixHtmlLinks(text);
     text = this.fixMentions(text);
@@ -42,7 +47,7 @@ class Text {
     options["gfm"] = true;
     options["breaks"] = true;
     options["renderer"] = window.renderer;
-    var html = marked(text, options);
+    var html = marked(SharedFiles.portableText(text), options);
     // Strip block-level tags so CSS text truncation works
     html = html.replace(/<\/?(p|blockquote|ul|ol|li|h[1-6]|pre|div|hr)[^>]*>/g, "").trim();
     html = this.fixHtmlLinks(html);

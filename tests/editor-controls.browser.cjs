@@ -39,9 +39,13 @@ async function fixture(t, { admin = false, author = "alice.epix", initializeEdit
   for (const name of ["js/lib/00-jquery.min.js", "js/lib/jquery.csslater.js", "js/lib/jquery.easing.1.3.js", "js/lib/jquery.cssanim.js"]) {
     await page.addScriptTag({ path: path.join(source, name) });
   }
+  await page.addScriptTag({ path: path.join(source, "js/lib/epixframe.js") });
   await page.evaluate(({ admin, author }) => {
     window.LogMixin = { log() {}, logStart() {}, logEnd() {} };
-    window.EpixFrame = class { log() {} logStart() {} logEnd() {} };
+    window.EpixFrame = class extends window.EpixFrame {
+      _connect() {}
+      log() {}
+    };
     window._ = value => value;
     window.Text = {
       toUrl: value => value.replace(/ /g, "-"), formatUsername: value => value,
@@ -91,7 +95,7 @@ async function fixture(t, { admin = false, author = "alice.epix", initializeEdit
     $("#loading-overlay").remove();
     // Empty comments can finish before the topic query returns.
     Page.addInlineEditors();
-    await new Promise(resolve => TopicShow.loadTopic(resolve));
+    TopicShow.watchTopic();
     if (initializeEditors) Page.addInlineEditors();
   }, initializeEditors);
   return page;
@@ -101,6 +105,36 @@ test("topic editors initialize when the topic arrives after comments", async t =
   const page = await fixture(t, { initializeEditors: false });
   assert.equal(await page.evaluate(() => !!$(".topic-full .body").data("editor")), true);
   assert.equal(await page.locator(".topic-full .editable-edit").count(), 2);
+});
+
+test("a live topic edit keeps the draft and cancel reveals the newest body", async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    const editor = $(".topic-full .body").data("editor");
+    editor.startEdit();
+    editor.editor.val("Unsent edit");
+    window.topic = {...window.topic, body: "Changed remotely"};
+    Page.refreshForum("topic");
+  });
+  assert.equal(await page.locator(".topic-full textarea.editor").inputValue(), "Unsent edit");
+  await page.locator(".editbar .cancel").click();
+  assert.equal(await page.locator(".topic-full .body").textContent(), "Changed remotely");
+});
+
+test("a deleted topic stays available until the active draft closes", async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    const editor = $(".topic-full .body").data("editor");
+    editor.startEdit();
+    editor.editor.val("Unsent edit");
+    Page.cmd = (command, params, callback) => {
+      if (command === "dbQuery") callback([]);
+    };
+    Page.refreshForum("topic");
+  });
+  assert.equal(await page.locator(".topic-full textarea.editor").inputValue(), "Unsent edit");
+  await page.locator(".editbar .cancel").click();
+  assert.equal(await page.locator(".topic-full").isVisible(), false);
 });
 
 test("cancel and immediately reopen keeps editing controls usable", async t => {
@@ -312,4 +346,153 @@ test("mobile admin navigation leaves the forum title readable and keeps Follow b
   }
   await page.evaluate(() => { Moderation.isAdmin = () => false; Page.updateAdminLink(); });
   assert.equal(await page.locator(".admin-link").isVisible(), false);
+});
+
+async function lockrComposer(t) {
+  const page = await fixture(t);
+  for (const script of ["lib/easymde.min", "lib/epix-avatar", "lib/epix-files", "utils/SharedFiles", "utils/MarkdownEditor"]) {
+    await page.addScriptTag({ path: path.join(source, "js", script + ".js") });
+  }
+  await page.evaluate(() => {
+    const path = EpixAvatar.profileAddress + "/data/users/alice.epix/avatar.png?sha512=" + "b".repeat(64);
+    window.localPhoto = "http://127.0.0.1:42230/" + path;
+    window.portablePhoto = "epix://" + path;
+    window.pastePhoto = field => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", localPhoto);
+      field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    };
+  });
+  return page;
+}
+
+test("a Lockr paste replaces only the CodeMirror selection, respects code and undoes in one step", async t => {
+  const page = await lockrComposer(t);
+  const result = await page.evaluate(() => {
+    $(".comment-new").show();
+    MarkdownEditor.initCommentEditor();
+    const cm = MarkdownEditor.editors.comment.codemirror;
+    const original = localPhoto + "\nBefore ABC after";
+    cm.setValue(original);
+    cm.setSelection({ line: 1, ch: 7 }, { line: 1, ch: 10 });
+    cm.focus();
+    pastePhoto(cm.getInputField());
+    const pasted = cm.getValue();
+    const cursor = cm.getCursor().ch;
+    cm.undo();
+    const undone = cm.getValue();
+    cm.setValue("`ABC`");
+    cm.setSelection({ line: 0, ch: 1 }, { line: 0, ch: 4 });
+    pastePhoto(cm.getInputField());
+    return { original, pasted, cursor, undone, code: cm.getValue(), localPhoto, portablePhoto };
+  });
+  assert.equal(result.pasted, result.localPhoto + "\nBefore " + result.portablePhoto + " after");
+  assert.equal(result.cursor, 7 + result.portablePhoto.length);
+  assert.equal(result.undone, result.original);
+  assert.equal(result.code, "`" + result.localPhoto + "`");
+});
+
+test("topic, comment and inline saves normalize Lockr bodies and leave titles alone", async t => {
+  const page = await lockrComposer(t);
+  const result = await page.evaluate(() => {
+    const records = {};
+    User.requireXid = () => true;
+    User.createRecord = (collection, record) => { records[collection] = record; };
+    Time.timestamp = () => 1;
+    $("#topic_title, #topic_body, #comment_body").val(localPhoto);
+    TopicList.submitCreateTopic();
+    TopicShow.follow = { feeds: { "Comments in this topic": [null, { hasClass: () => true }] } };
+    TopicShow.submitComment();
+
+    const editor = $(".topic-full .body").data("editor");
+    editor.startEdit();
+    const field = editor.editor[0];
+    field.focus();
+    field.select();
+    pastePhoto(field);
+    const pasted = field.value;
+    editor.editor.val(localPhoto);
+    editor.saveEdit();
+    const title = $(".topic-full .title-link").data("editor");
+    title.startEdit();
+    title.editor.val(localPhoto);
+    title.saveEdit();
+    return { records, pasted, body: topic.body, title: topic.title, localPhoto, portablePhoto };
+  });
+  assert.equal(result.records.topics.title, result.localPhoto);
+  assert.equal(result.records.topics.body, result.portablePhoto);
+  assert.equal(result.records.comments.body, result.portablePhoto);
+  assert.equal(result.pasted, result.portablePhoto);
+  assert.equal(result.body, result.portablePhoto);
+  assert.equal(result.title, result.localPhoto);
+});
+
+test("a screenshot attaches to the comment draft before an explicit submit", async t => {
+  const page = await lockrComposer(t);
+  page.setDefaultTimeout(5000);
+  const link = "epix://epix1x8g58j92atv2qt8g3akakh6vufu95ps2v9vvfs/?file=" + "f".repeat(32);
+  await page.evaluate(() => {
+    $(".comment-new").show();
+    MarkdownEditor.initCommentEditor();
+    const cm = MarkdownEditor.editors.comment.codemirror;
+    cm.setValue("Draft");
+    cm.setCursor({line: 0, ch: 5});
+    cm.focus();
+    window.submitted = [];
+    User.requireXid = () => true;
+    Time.timestamp = () => 1;
+    User.createRecord = (_, record) => submitted.push(record.body);
+    TopicShow.follow = {feeds: {"Comments in this topic": [null, {hasClass: () => true}]}};
+    Page.openPicker = () => {
+      const {port1, port2} = new MessageChannel();
+      window.picker = port2;
+      port2.onmessage = ({data}) => {
+        if (data.type === "request") window.files = data.files.map(file => file.name);
+      };
+      port2.postMessage({type: "ready"});
+      return port1;
+    };
+  });
+  await page.evaluate(() => {
+    const cm = MarkdownEditor.editors.comment.codemirror;
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["png"], "screenshot.png", {type: "image/png"}));
+    clipboardData.setData("text/plain", "clipboard fallback");
+    cm.getInputField().dispatchEvent(new ClipboardEvent("paste", {clipboardData, bubbles: true, cancelable: true}));
+    TopicShow.submitComment();
+  });
+  await page.waitForFunction(() => window.files);
+  assert.deepEqual(await page.evaluate(() => files), ["screenshot.png"]);
+  assert.deepEqual(await page.evaluate(() => submitted), []);
+  await page.evaluate(link => picker.postMessage({type: "result", links: [link]}), link);
+  await page.waitForFunction(() => !SharedFiles.attachmentsPending(document));
+  assert.equal(await page.evaluate(() => $("#comment_body").val()), "Draft\n" + link);
+  assert.deepEqual(await page.evaluate(() => submitted), []);
+  await page.evaluate(() => TopicShow.submitComment());
+  assert.deepEqual(await page.evaluate(() => submitted), ["Draft\n" + link]);
+});
+
+test("canceling an inline edit invalidates a pending Lockr selection", async t => {
+  const page = await lockrComposer(t);
+  page.setDefaultTimeout(5000);
+  await page.evaluate(() => {
+    Page.openPicker = () => {
+      const {port1, port2} = new MessageChannel();
+      window.picker = port2;
+      port2.onmessage = ({data}) => { window.lastEvent = data.type; };
+      port2.postMessage({type: "ready"});
+      return port1;
+    };
+    $(".topic-full .body").data("editor").startEdit();
+  });
+  const field = page.locator(".topic-full textarea.editor");
+  await field.fill("Updated draft");
+  await page.locator(".topic-full .epix-attach").click();
+  await page.waitForFunction(() => window.lastEvent === "request");
+  await page.locator(".editbar .save").click();
+  assert.equal(await field.inputValue(), "Updated draft");
+  assert.equal(await page.evaluate(() => topic.body), "Original body");
+  await page.locator(".editbar .cancel").click();
+  await page.waitForFunction(() => window.lastEvent === "cancel");
+  assert.equal(await page.locator(".topic-full .epix-attach").count(), 0);
 });

@@ -13,6 +13,83 @@ Decentralized forum with xID identity on [EpixNet](https://epixnet.io).
 - Newsfeed subscriptions
 - 10 language translations
 
+## Share files and films
+
+Choose **Attach from Lockr** in the editor to select existing files. You
+can also drop files or paste a screenshot into the draft. Choose the
+destination in Lockr and review the file permissions before uploading.
+When the links appear, review the draft before posting the topic or comment.
+Cancel a pending attachment to keep editing without it.
+
+Thumbnail creation is off by default. In **Review attachments**, check
+**Create thumbnails for these images and videos** for this batch only.
+For a shared public file, choose **…** then **Show thumbnail** to view
+the small image or video poster. Unlock private thumbnails in Lockr.
+
+Paste a copied xID picture address into a topic or comment. Epix Talk
+converts the local address to an
+`epix://<address>/data/users/<name>.epix/avatar.png?sha512=<digest>`
+link. Each reader's node fetches the signed picture when it comes into
+view, even if the node uses a different port. A replacement picture
+requires a new link. The original link stays pinned to the old digest.
+
+In a Lockr, choose **Share** on a file. Paste its
+`epix://<address>/?file=<id>` link or the corresponding local Xite URL.
+Epix Talk saves both forms as the portable file link. Markdown
+links and image syntax also work. Code samples stay as text.
+
+Choose **Show** to request access. EpixNet manages the read
+permission for that whole Lockr. Opening the discussion does not contact
+remote peers for the linked file. After approval the viewer reads the signed manifest,
+the catalog and only the selected public file's chunks. Close the preview
+to stop new reads. Choose **Open in Lockr** to unlock encrypted files.
+Epix Talk never asks for a Lockr key. Keep password links out of public
+posts and send the password separately.
+
+Images, audio and video use the browser's supported formats. Isolated
+EpixNet tabs stream ranges through a local service worker. Without one,
+the viewer can buffer up to 16 MiB in memory. PDFs render page by page
+with a local PDF.js worker and range reads. HTML and SVG stay out of
+the viewer.
+
+Paste a DeFlix film link (`epix://<address>/?Watch/<id>`) or a signed
+media link from another Xite (`epix://<address>/<path>?sha512=<digest>`).
+You can also paste the local URL from your browser. Choose **Show** and
+approve the source Xite to start streaming. For a film link,
+**Open source Xite** takes you to the original film page.
+
+The [EpixFiles viewer](https://github.com/EpixZone/epixframe) reopens
+visible previews when the read grant, file and any required viewer are
+already on the node. Missing files stay behind **Show**. Reopening never
+downloads missing content or asks for access. Only the configured xID
+photo slot can load without a grant.
+See `js/utils/SharedFiles.js` for the integration.
+
+Choose **Show** for images, audio, video and PDFs. **Download** saves a ZIP
+through the browser. For a Lockr ID, a filename in the Markdown link title
+can suggest an icon before access is granted. The signed catalog determines
+the file type. Opening the page never saves an archive.
+
+Choose **…** then **Open source lockr** to open that file in the owner's
+Lockr. A personal Lockr is an independent clone of the template. Only the
+owner sees file management controls. For ordinary signed paths and user
+slots, **Open source Xite** opens the publishing Xite.
+
+**×** closes the preview. For optional downloads, EpixNet asks before
+removing the local copy. Dismiss the prompt to keep it. Leaving the page
+keeps your downloads.
+
+Select the signal bars on an audio or video player to see downloaded
+chunks, buffering, speed and peer details.
+
+Include `js/lib/epix-files.js`, `js/utils/SharedFiles.js` and
+`lockr-worker.js` when signing a release. Keep the worker local so it
+can serve ranges from this Xite. Only PDFs need the optional Epix Lockr
+Xite declared in `content.json`. EpixNet asks before downloading it.
+The viewer loads three [pinned scripts from Epix Lockr](https://github.com/EpixZone/EpixLockr-Xite/blob/3d73aba10d6df2527fcb6f74e19415023ac2f9f8/docs/shared-viewer.md)
+from the installed copy. Update the address and all three hashes together
+when changing releases.
+
 ## Structure
 
 ```
@@ -54,15 +131,27 @@ record to that file and forum in `ctx`. When the node advertises
 `serverInfo.hybrid_record_signing`, Talk requires the returned ML-DSA-65 proof
 alongside the secp256k1 signature. The node verifies both during the merge.
 
-Older nodes that can bind a record to a path can still sign classical records
-with a notice. A missing context, missing required proof or signing error stops
-the write. Talk never retries without the path. Existing signed versions remain
-in their collections.
+When the forum accepts a path-bound classical signature, Talk identifies the
+signature used for that record. A missing context, missing required proof or
+signing error stops the write. Talk never retries without the path. Existing
+signed versions remain in their collections.
 
 The forum's per-collection size limits cover the full signed history, including
 edits and deletions. Each hybrid proof adds about 7 KiB. Check the
 `merge_files` allowances in `data/users/content.json` when planning capacity.
 Changing those limits requires publishing an updated signed user policy.
+
+## Live updates
+
+The topic list, discussion and comments use EpixFrame’s `watchDbQuery`.
+Each active query reads the local database on relevant file changes and
+catches up when the tab becomes visible or the wrapper reconnects. A burst
+during a read queues one more read. Changing a search, sort order or page
+size replaces its subscription and discards any outstanding result.
+
+Reports and pins can change independently of the posts. EpixTalk reapplies
+them to the displayed rows when their own data arrives. An active editor
+keeps its draft even if a remote change removes the row.
 
 ## Tech Stack
 
@@ -85,19 +174,21 @@ node --test tests/*.test.cjs
 ```
 
 The browser checks use Chromium, the real page scripts, and controlled EpixFrame
-responses. Install Playwright outside the site, then point the tests at it:
+responses. Use the Epix Lockr revision pinned in `.github/workflows/tests.yml`
+for the shared PDF test. Install Playwright outside the site and set these paths.
 
 ```sh
+export EPIX_LOCKR_TEST_XITE=/path/to/EpixLockr-Xite
 export EPIX_BROWSER_TEST_TOOLS=/path/to/node_modules
 export EPIX_CHROMIUM_PATH=/path/to/chromium
 export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$EPIX_CHROMIUM_PATH"
-node --test tests/editor-controls.browser.cjs tests/avatar-refresh.browser.cjs
+node --test tests/*.browser.cjs
 node tests/branding-browser.cjs
 ```
 
-The checks cover repeated editing, query completion order, delete confirmation
-and failures, avatars during sync, empty and nested groups, admin signing,
-branding persistence and retries, and mobile light/dark layouts. The color tests
+The checks cover live updates, reconnects, search and navigation cleanup,
+moderation, editing, deletion, avatars during sync, empty and nested groups,
+admin signing, branding persistence and mobile light/dark layouts. The color tests
 check OKLab lightness, sRGB gamut, and accent text contrast across hues.
 
 To check clone initialization against a running EpixNet node, use an isolated

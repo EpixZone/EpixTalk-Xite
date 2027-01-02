@@ -215,13 +215,15 @@ for (const [reason, beforeReply] of [
   });
 }
 
-test("a legacy scoped node explains classical signing once and cannot downgrade an existing hybrid record", () => {
+test("a classical record gets one factual notice and cannot downgrade an existing hybrid record", () => {
   const h = setup({ legacy: true, existing: [original] });
+  h.Page.server_info = {version: "0.7.10", xid_record_edits: true};
   h.create();
   h.create();
   assert.deepEqual(h.completed, [true, true]);
   assert.equal(h.notifications.length, 1);
   assert.match(h.notifications[0][1], /secp256k1 only/);
+  assert.doesNotMatch(h.notifications[0][1], /this node|update EpixNet/i);
   h.user.editRecordById("comments", "comment_id", 3, {}, true, h.done);
   assert.deepEqual(h.completed, [true, true, false]);
   assert.equal(h.writes.length, 2);

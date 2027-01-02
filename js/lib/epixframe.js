@@ -4,6 +4,491 @@
   (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory(global.EpixFrameModule = {}));
 })(this, (function (exports) { 'use strict';
 
+  // Walk back once, even for long runs of punctuation after a URL.
+  function trimLinkPunctuation(token) {
+    let end = token.length;
+    while (end && /[.,!;:?)\]}"'”]/.test(token[end - 1])) end--;
+    return token.slice(0, end);
+  }
+
+  // Pure link helpers. Parsing a link never connects to a wrapper or requests a file.
+  function validAddress(value) {
+    if (typeof value !== 'string') return false;
+    const hybrid = value.length === 63;
+    if ((!hybrid && value.length !== 43) || !value.startsWith('epix1')) return false;
+    const words = [3, 3, 3, 3, 0, 5, 16, 9, 24];
+    for (const letter of value.slice(5)) {
+      const word = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.indexOf(letter);
+      if (word < 0) return false;
+      words.push(word);
+    }
+    if (hybrid && (words.at(-7) & 15)) return false;
+    return polymod(words) === (hybrid ? 0x2bc830a3 : 1);
+  }
+
+  function polymod(words) {
+    const generators = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+    let checksum = 1;
+    for (const word of words) {
+      const top = checksum >>> 25;
+      checksum = ((checksum & 0x1ffffff) << 5) ^ word;
+      for (const [bit, generator] of generators.entries()) {
+        if ((top >>> bit) & 1) checksum ^= generator;
+      }
+    }
+    return checksum;
+  }
+
+  // Validate raw paths before any URL parser can collapse dot segments.
+  // Exclude wrapper capabilities even if the caller accepts the destination.
+  function splitRef(ref) {
+    if (typeof ref !== 'string' || ref.length > 2048) return null;
+    const watch = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/\?Watch\/[a-zA-Z0-9_-]{1,128})$/.exec(ref);
+    if (watch && validAddress(watch[1])) return { address: watch[1], path: watch[2] };
+    const parts = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/[a-zA-Z0-9_.~/-]*(?:\?[a-zA-Z0-9_.~=&-]+)?)$/.exec(ref);
+    if (!parts || !validAddress(parts[1])) return null;
+    if (/\/{2}|\/\.\.?(?:[/?]|$)|[?&](?:ajax_key|wrapper_nonce|access_token|auth|token|session)=/i.test(parts[2])) return null;
+    return { address: parts[1], path: parts[2] };
+  }
+
+  // Match the node's public_file slot policy before sending a read or write.
+  function validPublicSlot(directory, filename) {
+    return typeof directory === 'string' && typeof filename === 'string'
+      && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.epix$/.test(directory)
+      && filename !== 'content.json' && /^[a-z][a-z0-9._-]{0,63}$/.test(filename);
+  }
+
+  function parsePublicFile(href) {
+    const ref = splitRef(href);
+    if (!ref) return null;
+    const match = /^\/data\/users\/([^/]+)\/([^/?]+)\?sha512=([0-9a-f]{64})$/.exec(ref.path);
+    if (!match || !validPublicSlot(match[1], match[2])) return null;
+    return { address: ref.address, directory: match[1], filename: match[2], sha512: match[3] };
+  }
+
+  function toEpix(href) {
+    if (typeof href !== 'string' || href.length > 2048) return null;
+    const web = /^https?:\/\/(\[::1\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/.*)$/i.exec(href);
+    if (!web || (web[2] && (+web[2] < 1 || +web[2] > 65535))) return null;
+    const host = web[1].toLowerCase();
+    let target;
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(host)) {
+      target = web[3].slice(1);
+    } else {
+      const alias = /^(epix1[a-z0-9]+)\.(?:content\.)?epix$/.exec(host);
+      const local = /^(epix1[a-z0-9]{58})\.localhost$/.exec(host);
+      const legacy = /^epix-(epix1[a-z0-9]{38})\.localhost$/.exec(host);
+      const address = (alias || local || legacy)?.[1];
+      if (!address) return null;
+      target = address + web[3];
+    }
+    const ref = 'epix://' + target;
+    return splitRef(ref) ? ref : null;
+  }
+
+  // Use the trusted wrapper origin. The content iframe can be on another host.
+  function toLocal(ref, origin) {
+    const parts = splitRef(ref);
+    if (!parts || typeof origin !== 'string') return null;
+    let node;
+    try {
+      node = new URL(origin);
+    } catch {
+      return null;
+    }
+    if (node.origin !== origin || !/^https?:$/.test(node.protocol)) return null;
+    if (node.hostname.endsWith('.epix')) {
+      node.hostname = parts.address + '.epix';
+      return node.origin + parts.path;
+    }
+    return node.origin + '/' + parts.address + parts.path;
+  }
+
+  // Track Markdown code even outside the pasted selection. All offsets are
+  // in the original draft so multiple replacements do not shift the range.
+  function portableText(text, accepts, start = 0, end = text.length) {
+    if (!/https?:\/\//i.test(text)) return text;
+    let fence = "";
+    return text.replace(/^.*$/gm, (line, offset) => {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        if (marker?.[1].startsWith(fence) && !line.slice(marker[0].length).trim()) fence = "";
+        return line;
+      }
+      if (marker) {
+        fence = marker[1];
+        return line;
+      }
+      if (/^(?: {4}|\t)/.test(line) || offset + line.length <= start || offset >= end) return line;
+      return convertLine(line, accepts, start - offset, end - offset);
+    });
+  }
+
+  function convertLine(line, accepts, start, end) {
+    let code = 0;
+    const tokens = /`+|(?<![^\s([{"'“<])https?:\/\/[^\s<>"'`]+/gi;
+    return line.replace(tokens, (token, index) => {
+      if (token[0] === "`") {
+        if (!code || code === token.length) code = code ? 0 : token.length;
+        return token;
+      }
+      if (code || index < start || token.length > 2048) return token;
+      const href = trimLinkPunctuation(token);
+      if (index + href.length > end) return token;
+      const ref = toEpix(href);
+      return ref && accepts(ref) ? ref + token.slice(href.length) : token;
+    });
+  }
+
+  // Parse in the surrounding Markdown so a paste into a code sample stays
+  // literal. Only replace the selection, leaving earlier text and undo intact.
+  function portablePaste(value, start, end, pasted, accepts) {
+    const suffix = value.slice(end);
+    const draft = value.slice(0, start) + pasted + suffix;
+    const converted = portableText(draft, accepts, start, start + pasted.length);
+    return converted.slice(start, converted.length - suffix.length);
+  }
+
+  function insertRich(editor, pasted, accepts) {
+    const doc = editor.ownerDocument;
+    const anchor = doc.getSelection()?.anchorNode;
+    const element = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    if (editor !== doc.activeElement || !editor.contains(anchor) || element?.closest('code, pre')) return false;
+    const converted = portableText(pasted, accepts);
+    return converted !== pasted && doc.execCommand?.('insertText', false, converted);
+  }
+
+  function insertPlain(editor, pasted, accepts) {
+    const doc = editor.ownerDocument;
+    const { selectionStart: start, selectionEnd: end } = editor;
+    if (start == null || typeof editor.setRangeText !== 'function') return false;
+    const converted = portablePaste(editor.value, start, end, pasted, accepts);
+    if (converted === pasted) return false;
+    if (editor === doc.activeElement && doc.execCommand?.('insertText', false, converted)) return true;
+    editor.setRangeText(converted, start, end, 'end');
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+
+  // Opt in on a single editor, or delegate to matching editors under a root.
+  // Native text insertion keeps an undo step and never interprets pasted HTML.
+  function installPaste(root, accepts, selector) {
+    function onPaste(event) {
+      if (event.defaultPrevented) return;
+      const editor = selector ? event.target.closest?.(selector) : root;
+      if (!editor || editor.readOnly || editor.disabled) return;
+      const pasted = event.clipboardData?.getData('text/plain');
+      if (!pasted) return;
+      const insert = editor.isContentEditable ? insertRich : insertPlain;
+      if (!insert(editor, pasted, accepts)) return;
+      event.preventDefault();
+      // Rich editors can insert the original clipboard data a second time.
+      if (editor.isContentEditable) event.stopImmediatePropagation();
+    }
+    root.addEventListener('paste', onPaste);
+    return () => root.removeEventListener('paste', onPaste);
+  }
+
+  const xiteLinks = Object.freeze({
+    validAddress, parsePublicFile, toEpix, toLocal, portableText, portablePaste, installPaste
+  });
+
+  const loaded = new WeakMap();
+
+  function validateAddress(address) {
+    if (!xiteLinks.validAddress(address)) throw new TypeError('Invalid prerequisite address');
+  }
+
+  async function prerequisite(frame, address, download = false) {
+    validateAddress(address);
+    if (typeof download !== 'boolean') throw new TypeError('Expected a download flag');
+    const result = await frame.cmd('xitePrerequisite', { address, download });
+    if (result?.address !== address || !['missing', 'declined', 'downloading', 'ready'].includes(result.status)) {
+      throw new Error('Invalid prerequisite status');
+    }
+    return result;
+  }
+
+  // Only the first request may open a confirmation. Subsequent requests check
+  // the same download, even if the node has to find a new peer.
+  async function ensureXite(frame, address, signal) {
+    signal?.throwIfAborted();
+    let result = await prerequisite(frame, address, true);
+    const deadline = Date.now() + 120000;
+    while (result.status === 'downloading' && Date.now() < deadline) {
+      signal?.throwIfAborted();
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      signal?.throwIfAborted();
+      result = await prerequisite(frame, address);
+    }
+    signal?.throwIfAborted();
+    if (result.status === 'declined') throw new Error('Prerequisite download declined.');
+    if (result.status !== 'ready') throw new Error('The prerequisite is still unavailable. Retry when a peer is online.');
+    return result;
+  }
+
+  async function requireStartup(frame, signal) {
+    const info = await frame.siteInfo();
+    const list = info?.content?.prerequisites ?? [];
+    if (!Array.isArray(list) || list.length > 8) throw new Error('Invalid prerequisites');
+    for (const entry of list) {
+      if (entry.required === true) await ensureXite(frame, entry.address, signal);
+    }
+  }
+
+  function asset(url) {
+    const match = typeof url === 'string' && url.length <= 410 &&
+      /^epix:\/\/(epix1[a-z0-9]{38,58})\/([A-Za-z0-9_./-]+\.(js|css))\?sha512=([0-9a-f]{64})$/.exec(url);
+    if (!match || !xiteLinks.validAddress(match[1]) || match[2].length > 256 ||
+        match[2].split('/').some(segment => !segment || segment.startsWith('.'))) {
+      throw new TypeError('Expected a pinned public asset');
+    }
+    return {address: match[1], type: match[3], digest: match[4]};
+  }
+
+  // The node checks the installed provider's signed export list and file hash.
+  // This read alone never initiates a download or grants access to a directory.
+  async function sharedAsset(frame, url) {
+    const {digest} = asset(url);
+    const data = await frame.cmd('sharedAssetGet', {url});
+    const limit = 2 * 1024 * 1024;
+    if (typeof data !== 'string' || !data.length || data.length > Math.ceil(limit / 3) * 4) {
+      throw new Error('Shared asset unavailable');
+    }
+    const bytes = Uint8Array.from(atob(data), c => c.codePointAt(0));
+    if (bytes.length > limit) throw new Error('Shared asset exceeds 2 MiB');
+    if (globalThis.crypto?.subtle) {
+      const hash = await crypto.subtle.digest('SHA-512', bytes);
+      const pin = Array.from(new Uint8Array(hash, 0, 32), byte => byte.toString(16).padStart(2, '0')).join('');
+      if (pin !== digest) throw new Error('The installed library does not match its pinned revision.');
+    }
+    return bytes;
+  }
+
+  function runScript(bytes) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      const src = URL.createObjectURL(new Blob([bytes], {type: 'text/javascript'}));
+      function finish(ok) {
+        URL.revokeObjectURL(src);
+        script.remove();
+        if (ok) resolve();
+        else reject(new Error('Could not start the shared library.'));
+      }
+      script.onload = () => finish(true);
+      script.onerror = () => finish(false);
+      script.src = src;
+      document.head.append(script);
+    });
+  }
+
+  // Only call with pins from the consumer's own signed code. A shared script
+  // executes in the caller's page, with the caller's authority.
+  async function loadSharedScript(frame, url, signal) {
+    const {type} = asset(url);
+    if (type !== 'js') throw new TypeError('Expected a JavaScript asset');
+    signal?.throwIfAborted();
+    if (!loaded.has(frame)) loaded.set(frame, new Map());
+    const scripts = loaded.get(frame);
+    if (!scripts.has(url)) {
+      const promise = sharedAsset(frame, url).then(bytes => {
+        signal?.throwIfAborted();
+        return runScript(bytes);
+      });
+      scripts.set(url, promise);
+      promise.catch(() => scripts.delete(url));
+    }
+    await scripts.get(url);
+    signal?.throwIfAborted();
+  }
+
+  // Watch existing dbQuery results using the wrapper's scoped siteChanged events.
+  // Each subscription keeps one active read and one pending invalidation.
+  function watchDbQuery(frame, query, params, onRows, options = {}) {
+    if (typeof params === 'function') {
+      options = onRows ?? {};
+      onRows = params;
+      params = null;
+    }
+    if (typeof onRows !== 'function') throw new TypeError('Expected a row callback');
+    if (typeof query !== 'string' && typeof query !== 'function') throw new TypeError('Expected a SQL query');
+    const {
+      matches, distinct = true, interval = 300, retries = 2,
+      retryDelay = attempt => 500 * attempt,
+      timeout = 60000, onError = error => console.error('watchDbQuery', error)
+    } = options;
+
+    if (!Number.isFinite(interval) || interval < 0 || !Number.isFinite(timeout) || timeout < 0 ||
+        !Number.isSafeInteger(retries) || retries < 0) {
+      throw new RangeError('Invalid watch timing or retry count');
+    }
+
+    let stopped = false;
+    let pending = false;
+    let forced = false;
+    let nextRead = 0;
+    let scheduled;
+    let active;
+    let delivery = 0;
+    let lastRows;
+    const page = typeof document === 'undefined' ? null : document;
+
+    function report(error) {
+      try {
+        onError(error);
+      } catch (err) {
+        console.error('watchDbQuery error handler', err);
+      }
+    }
+
+    function schedule(attempt = 0, delay = 0) {
+      if (stopped || active || frame._socketClosed || page?.hidden) return;
+      if (!forced) delay = Math.max(delay, nextRead - Date.now());
+      if (delay <= 0) {
+        read(attempt);
+      } else if (scheduled == null) {
+        scheduled = setTimeout(() => {
+          scheduled = undefined;
+          schedule(attempt);
+        }, delay);
+      }
+    }
+
+    function invalidate(force = false) {
+      if (stopped) return;
+      pending = true;
+      if (force) {
+        forced = true;
+        clearTimeout(scheduled);
+        scheduled = undefined;
+      }
+      if (scheduled == null) schedule();
+    }
+
+    function read(attempt) {
+      const run = { force: forced };
+      active = run;
+      pending = forced = false;
+      nextRead = Date.now() + interval;
+      try {
+        const sql = typeof query === 'function' ? query() : query;
+        if (typeof sql !== 'string') throw new TypeError('Expected a SQL string');
+        const args = params == null ? [sql] : [sql, params];
+        if (timeout > 0) {
+          run.timer = setTimeout(() => {
+            run.cancel?.();
+            received(run, attempt, { error: 'dbQuery timed out' });
+          }, timeout);
+          run.timer?.unref?.();
+        }
+        run.cancel = frame._watchDbRead(args, rows => received(run, attempt, rows));
+      } catch (error) {
+        finish(run, error);
+      }
+    }
+
+    function retryRead(run, attempt, error) {
+      if (attempt >= retries) return finish(run, error ?? new Error('Invalid dbQuery response'));
+      active = undefined;
+      forced ||= run.force;
+      try {
+        const delay = retryDelay(attempt + 1);
+        if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid retry delay');
+        schedule(attempt + 1, delay);
+      } catch (err) {
+        report(err);
+      }
+    }
+
+    function received(run, attempt, rows) {
+      if (active !== run) return;
+      clearTimeout(run.timer);
+      if (!Array.isArray(rows)) return retryRead(run, attempt, rows);
+      try {
+        // Take the snapshot before the renderer annotates rows in place.
+        const snapshot = distinct ? JSON.stringify(rows) : undefined;
+        if (distinct && !run.force && lastRows === snapshot) return finish(run);
+        const version = ++delivery;
+        const result = onRows(rows, () => version === delivery);
+        const rendered = () => {
+          if (active === run) lastRows = snapshot;
+          finish(run);
+        };
+        if (typeof result?.then === 'function') {
+          // A dependent query can also lose its reply. Do not let one
+          // unfinished renderer permanently block the next notification.
+          if (timeout > 0) {
+            run.timer = setTimeout(() => finish(run, new Error('Row callback timed out')), timeout);
+            run.timer?.unref?.();
+          }
+          Promise.resolve(result).then(rendered, error => finish(run, error));
+        } else {
+          rendered();
+        }
+      } catch (error) {
+        finish(run, error);
+      }
+    }
+
+    function finish(run, error) {
+      if (active !== run) return;
+      clearTimeout(run.timer);
+      active = undefined;
+      if (error != null) {
+        ++delivery;
+        lastRows = undefined;
+        report(error);
+      }
+      if (pending) schedule();
+    }
+
+    function reset() {
+      // Retire any deferred work attached to a lost socket. Deliver the
+      // first snapshot on its replacement even when the same rows come back.
+      ++delivery;
+      lastRows = undefined;
+      clearTimeout(scheduled);
+      scheduled = undefined;
+      clearTimeout(active?.timer);
+      active?.cancel?.();
+      active = undefined;
+      nextRead = 0;
+    }
+
+    function changed(info) {
+      const [kind, path] = Array.isArray(info?.event) ? info.event : [];
+      if (kind === 'file_done') {
+        if (typeof path !== 'string' || !path.endsWith('.json')) return;
+      } else if (kind !== 'file_deleted' && kind !== 'updated' && kind !== 'site_done') {
+        return;
+      }
+      try {
+        if (!matches || matches(info)) invalidate();
+      } catch (error) {
+        report(error);
+      }
+    }
+
+    function visible() {
+      if (!page.hidden) invalidate();
+    }
+
+    const watch = { changed, invalidate, reset };
+    frame._dbWatches.add(watch);
+    page?.addEventListener?.('visibilitychange', visible);
+    invalidate();
+    return {
+      refresh() { invalidate(true); },
+      unsubscribe() {
+        if (stopped) return;
+        stopped = true;
+        reset();
+        frame._dbWatches.delete(watch);
+        page?.removeEventListener?.('visibilitychange', visible);
+      }
+    };
+  }
+
   /**
    * EpixFrame  - Unified communication library for EpixNet sites.
    *
@@ -31,7 +516,27 @@
     return bare + sep + 'ajax_key=' + encodeURIComponent(key) + hash;
   }
 
+  function validPublicContent(content) {
+    const limit = 256 * 1024;
+    if (typeof content !== 'string' || !content || content.length % 4 !== 0 ||
+        content.length > Math.ceil(limit / 3) * 4) return false;
+    const padding = content.endsWith('==') ? 2 : Number(content.endsWith('='));
+    return content.length / 4 * 3 - padding <= limit && /^[A-Za-z0-9+/]+={0,2}$/.test(content);
+  }
+
+  function writesDatabase({cmd, params}) {
+    if (cmd === 'fileWrite' || cmd === 'fileDelete') {
+      let path = params;
+      if (Array.isArray(params)) path = params[0];
+      else if (typeof params === 'object') path = params?.inner_path;
+      return typeof path === 'string' && path.endsWith('.json');
+    }
+    return ['fileWriteSign', 'siteSign', 'sitePublish', 'dbReload', 'dbRebuild', 'mergerSiteDelete'].includes(cmd);
+  }
+
   class EpixFrame {
+    static links = xiteLinks;
+
     _target = null;
     _nextId = 1;
     _waitingCb = {};
@@ -39,6 +544,10 @@
     _historyState = {};
     _connected = false;
     _ajaxKey = null;
+    _dbWatches = new Set();
+    _watchRequests = new WeakMap();
+    _socketClosed = false;
+    _xitePicker = false;
 
     constructor(url) {
       this.url = url || null;
@@ -185,9 +694,35 @@
       return this._wrapperNonce !== null;
     }
 
+    // Send the port directly to the authenticated wrapper. Files and
+    // replies belong to these two documents, never to a websocket command.
+    openPicker(address) {
+      if (!xiteLinks.validAddress(address)) throw new TypeError('Invalid picker address.');
+      if (!this._xitePicker || !this._wrapperNonce || this._wrapperOrigins?.length !== 1 ||
+          typeof MessageChannel !== 'function') {
+        throw new Error('Open this Xite on an updated local EpixNet node to attach files.');
+      }
+      const {port1, port2} = new MessageChannel();
+      try {
+        this._target.postMessage({
+          cmd: 'wrapperOpenPicker', wrapper_nonce: this._wrapperNonce, address
+        }, this._wrapperOrigins[0], [port2]);
+        return port1;
+      } catch (error) {
+        port1.close();
+        port2.close();
+        throw error;
+      }
+    }
+
     // ---------------------------------------------------------------------------
     // Wrapper convenience methods
     // ---------------------------------------------------------------------------
+
+    // An isolated content iframe uses a different host from its gateway.
+    localUrl(reference) {
+      return xiteLinks.toLocal(reference, this._wrapperOrigins?.[0]);
+    }
 
     serverInfo() { return this.cmd('serverInfo'); }
     siteInfo() { return this.cmd('siteInfo'); }
@@ -260,6 +795,46 @@
     // File operations
     // ---------------------------------------------------------------------------
 
+    // Requesting read permission is always an explicit action. Neither public
+    // file helper prompts for access on the caller's behalf.
+    xitePrerequisite(address, download = false) { return prerequisite(this, address, download); }
+    ensurePrerequisite(address, signal) { return ensureXite(this, address, signal); }
+    ensurePrerequisites(signal) { return requireStartup(this, signal); }
+    sharedAssetGet(url) { return sharedAsset(this, url); }
+    loadSharedScript(url, signal) { return loadSharedScript(this, url, signal); }
+
+    async corsPermission(address) {
+      if (!xiteLinks.validAddress(address)) throw new TypeError('Invalid Xite address');
+      return this.cmd('corsPermission', [address]);
+    }
+
+    // A distinct command keeps older nodes from silently fetching a slot.
+    async publicFileGetLocal(url) {
+      if (!xiteLinks.parsePublicFile(url)) throw new TypeError('Invalid public file reference');
+      return this.cmd('publicFileGetLocal', {url});
+    }
+
+    async publicFileGet(url, options = {}) {
+      if (!xiteLinks.parsePublicFile(url)) throw new TypeError('Invalid public file reference');
+      if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid read options');
+      const params = { url };
+      if (options.prepare_only !== undefined) {
+        if (typeof options.prepare_only !== 'boolean') throw new TypeError('Invalid prepare_only');
+        params.prepare_only = options.prepare_only;
+      }
+      return this.cmd('publicFileGet', params);
+    }
+
+    async publicFilePublish({address, directory, filename, content_base64}) {
+      if (!xiteLinks.validAddress(address) || !validPublicSlot(directory, filename)) {
+        throw new TypeError('Invalid public file slot');
+      }
+      if (!validPublicContent(content_base64)) {
+        throw new TypeError('Expected base64 data for a public file of 1 to 262144 bytes');
+      }
+      return this.cmd('publicFilePublish', {address, directory, filename, content_base64});
+    }
+
     fileGet(path, opts) {
       var params = { inner_path: path };
       if (opts) {
@@ -270,6 +845,8 @@
       return this.cmd('fileGet', params);
     }
 
+    fileUpload(params) { return this.cmd('fileUpload', params); }
+    fileReadRange(params) { return this.cmd('fileReadRange', params); }
     fileWrite(path, content) { return this.cmd('fileWrite', [path, content]); }
     fileDelete(path) { return this.cmd('fileDelete', path); }
     fileList(path) { return this.cmd('fileList', path); }
@@ -306,6 +883,24 @@
       var args = [query];
       if (params != null) args.push(params);
       return this.cmd('dbQuery', args);
+    }
+
+    /** Subscribe to local query results until the returned handle is unsubscribed. */
+    watchDbQuery(query, params, onRows, options) {
+      return watchDbQuery(this, query, params, onRows, options);
+    }
+
+    // Use the instance's cmd override, including any row filters it applies.
+    // Associate the request by its own argument array, never by guessing the
+    // next message ID. Dropping a watch can then release a lost callback.
+    _watchDbRead(args, cb) {
+      const request = {};
+      this._watchRequests.set(args, request);
+      void this.cmd('dbQuery', args, cb);
+      const entry = this._waitingCb[request.id];
+      return () => {
+        if (entry && this._waitingCb[request.id] === entry) delete this._waitingCb[request.id];
+      };
     }
 
     // ---------------------------------------------------------------------------
@@ -679,6 +1274,9 @@
       if (!Object.hasOwn(this._waitingCb, to)) return;
       const entry = this._waitingCb[to];
       delete this._waitingCb[to];
+      if (entry.writesDb && result === 'ok') {
+        for (const watch of this._dbWatches) watch.invalidate();
+      }
       if (entry.cb) {
         entry.cb(result);
       } else if (result?.error) {
@@ -686,6 +1284,18 @@
       } else {
         entry.resolve(result);
       }
+    }
+
+    _onWrapperOpen() {
+      // The wrapper may suppress a brief close, so an open alone also
+      // invalidates outstanding reads. New watches in the hook start once.
+      this._socketClosed = false;
+      for (const watch of this._dbWatches) {
+        watch.reset();
+        watch.invalidate();
+      }
+      this.onOpenWebsocket();
+      this._emit('openWebsocket');
     }
 
     _onMessage(e) {
@@ -701,35 +1311,55 @@
       } else if (cmd === 'ping') {
         this.response(data.id, 'pong');
       } else if (cmd === 'wrapperOpenedWebsocket') {
-        this.onOpenWebsocket();
-        this._emit('openWebsocket');
+        this._xitePicker = data.xitePicker === true;
+        this._onWrapperOpen();
       } else if (cmd === 'wrapperClosedWebsocket') {
+        this._xitePicker = false;
+        this._socketClosed = true;
+        for (const watch of this._dbWatches) watch.reset();
         this.onCloseWebsocket();
         this._emit('closeWebsocket');
       } else {
         this.onRequest(cmd, data);
+        if (cmd === 'setSiteInfo') {
+          for (const watch of this._dbWatches) watch.changed(data.params);
+        }
         this._emit('request', cmd, data);
       }
     }
 
+    // The wrapper reserves IDs from 1,000,000 upward. Long transfers may
+    // wrap repeatedly while earlier requests are still awaiting a response.
+    _takeId() {
+      const last = 999999;
+      for (let tried = 0; tried < last; tried++) {
+        const id = this._nextId;
+        this._nextId = id === last ? 1 : id + 1;
+        if (!Object.hasOwn(this._waitingCb, id)) return id;
+      }
+      throw new Error('Too many outstanding EpixNet requests.');
+    }
+
     _send(message, cb, resolve, reject) {
       message.wrapper_nonce = this._wrapperNonce;
-      message.id = this._nextId;
-      this.next_message_id = this._nextId; // CoffeeScript compat
-      this._nextId++;
+      message.id = this._takeId();
+      this.next_message_id = message.id; // CoffeeScript compat
 
       this._postToWrapper(message);
 
-      if (cb) {
-        this._waitingCb[message.id] = { cb: cb };
-      } else if (resolve) {
-        this._waitingCb[message.id] = { resolve: resolve, reject: reject };
+      const request = this._watchRequests.get(message.params);
+      if (request && message.cmd === 'dbQuery') request.id = message.id;
+      if (cb || resolve) {
+        const entry = cb ? { cb } : { resolve, reject };
+        // The writer is excluded from its own file_done and file_deleted.
+        if (writesDatabase(message)) entry.writesDb = true;
+        this._waitingCb[message.id] = entry;
       }
     }
 
     _sendRaw(message) {
       message.wrapper_nonce = this._wrapperNonce;
-      message.id = this._nextId++;
+      message.id = this._takeId();
       this._postToWrapper(message);
     }
 

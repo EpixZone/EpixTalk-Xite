@@ -522,7 +522,7 @@ class User {
       }
       if (!signed.epix_record_proof && !this.legacySigningNotice) {
         this.legacySigningNotice = true;
-        Page.cmd("wrapperNotification", ["info", "This node signs forum records with secp256k1 only. Update EpixNet for hybrid signatures."]);
+        Page.cmd("wrapperNotification", ["info", "This record was signed with secp256k1 only. The forum sets the signing policy for topics and comments."]);
       }
       cb(signed);
     });
